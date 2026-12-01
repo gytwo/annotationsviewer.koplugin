@@ -88,6 +88,8 @@ local getTopPadding = Core.getTopPadding
 local getHideDupTitle = Core.getHideDupTitle
 local getHideDupInfo = Core.getHideDupInfo
 local getSwipeSetting = Core.getSwipeSetting
+local getListWindowMode = Core.getListWindowMode
+local LIST_WINDOW_PCT = Core.LIST_WINDOW_PCT
 local getTapSetting = Core.getTapSetting
 local getHoldSetting = Core.getHoldSetting
 local getReviewCoverStyles = Core.getReviewCoverStyles
@@ -311,17 +313,38 @@ end
 -- Sizes that depend on the screen and on whether a filter row is shown.
 function NotesListWidget:computeLayout()
     NoteItemWidget.list_single = self.single_book and true or false -- whose sort order decides the dates
-    self.width = Screen:getWidth()
-    self.height = Screen:getHeight()
+    local sw, sh = Screen:getWidth(), Screen:getHeight()
+    -- A window: 80% of the screen wide (centred: 80% of both), so a tap beside it closes it. The
+    -- screen itself stays the outer size, so the list can be placed inside it.
+    local mode = getListWindowMode()
+    self.window_mode = mode
+    self.windowed = mode ~= "fullscreen"
+    self.screen_w, self.screen_h = sw, sh
+    if self.windowed then
+        local pct = LIST_WINDOW_PCT() / 100
+        self.width = math.floor(sw * pct)
+        -- "centre" shrinks both ways (原比例高度); left/right keep the full height
+        self.height = mode == "center" and math.floor(sh * pct) or sh
+    else
+        self.width, self.height = sw, sh
+    end
     self.dimen = Geom:new{ w = self.width, h = self.height }
-    local chips, chips_h = self:buildFilterChips(self.width)
+    -- A window's border is drawn inside its outline, so everything laid out for the list uses the
+    -- width left between the borders. With that, the bottom bar and the scrollbar stop at the inner
+    -- edge and the right / bottom border stays visible.
+    self.inset = self.windowed and Size.border.window or 0
+    -- The border is drawn on the window's outline; the content is laid out for what is left
+    -- inside it, so the bars stop at the border instead of running under it or past it.
+    self.inner_w = self.width - self.inset * 2
+    self.inner_h = self.height - self.inset * 2
+    local chips, chips_h = self:buildFilterChips(self.inner_w)
     self.chips_height = chips_h
-    self._layout_chips = { w = self.width, widget = chips } -- the header uses these (built once per page)
+    self._layout_chips = { w = self.inner_w, widget = chips } -- the header uses these (built once per page)
     self.topbar_height = self.single_book and TOPBAR_BOOK_HEIGHT or TOPBAR_HEIGHT
     self.title_height = self.topbar_height + TABS_HEIGHT + chips_h
     local pag_style = getPaginationStyle()
     -- scrollbar column: its left edge (sb_x) and the middle of the track
-    self.sb_x = self.width - SB_STRIP_WIDTH - SB_MARGIN_RIGHT
+    self.sb_x = self.inner_w - SB_STRIP_WIDTH - SB_MARGIN_RIGHT
     self.sb_track_center = self.sb_x + math.floor(SB_STRIP_WIDTH / 2)
     if isScrollbarStyle(pag_style) then
         -- both scrollbar styles draw their controls in the side strip, not in a bottom bar
@@ -329,7 +352,7 @@ function NotesListWidget:computeLayout()
     else
         self.footer_height = FOOTER_BAR_HEIGHT + Size.line.medium
     end
-    self.content_height = self.height - self.title_height - self.footer_height - getTopPadding()
+    self.content_height = self.inner_h - self.title_height - self.footer_height - getTopPadding()
     self:setNoteColumn()
 end
 -- Width given to each annotation, and how far it is pushed right (landscape column). With a
@@ -337,16 +360,13 @@ end
 -- set by calculatePages): then there is no scrollbar and the annotations use the full width.
 function NotesListWidget:setNoteColumn()
     local no_sb = self.no_scrollbar
-    local avail = NoteItemWidget.listAvail(self.width, no_sb)
-    self.note_width = NoteItemWidget.columnWidth(avail, self.width, self.height)
+    local w = self.inner_w or self.width
+    local avail = NoteItemWidget.listAvail(w, no_sb)
+    self.note_width = NoteItemWidget.columnWidth(avail, w, self.inner_h or self.height)
     self.note_x_offset = math.floor((avail - self.note_width) / 2) + NoteItemWidget.scrollInset(no_sb)
 end
 function NotesListWidget:init()
     NotesListWidget._current = self
-    self.width = Screen:getWidth()
-    self.height = Screen:getHeight()
-    self.dimen = Geom:new{ w = self.width, h = self.height }
-    
     self:computeLayout()
     self:syncSortTab()
     self:applyFilter()
@@ -758,9 +778,16 @@ end
 -- instance with that page's numbers (strip_x, track_h, marks, ...).
 NotesListWidget.ScrollStrip = InputContainer:extend{}
 function NotesListWidget.ScrollStrip:init()
-    self.dimen = Geom:new{ x = self.strip_x, y = self.strip_y, w = self.strip_w, h = self.strip_h }
+    -- The strip is drawn inside the list (that is where the parent puts it), but gestures arrive
+    -- in screen coordinates: its touch area has to be moved by the window's own offset, or taps on
+    -- it do nothing whenever the list is a window somewhere other than the top left corner.
+    local ox, oy = self.win_x or 0, self.win_y or 0
+    local border = self.border or 0
+    local ax = ox + border + self.strip_x
+    local ay = oy + border + self.strip_y
+    self.dimen = Geom:new{ x = ax, y = ay, w = self.strip_w, h = self.strip_h }
     self.ges_events = { TapStrip = { GestureRange:new{ ges = "tap",
-        range = Geom:new{ x = self.strip_x, y = self.strip_y, w = self.strip_w + SB_MARGIN_RIGHT, h = self.strip_h } } } }
+        range = Geom:new{ x = ax, y = ay, w = self.strip_w + SB_MARGIN_RIGHT, h = self.strip_h } } } }
 end
 function NotesListWidget.ScrollStrip:getSize() return Geom:new{ w = self.strip_w, h = self.strip_h } end
 function NotesListWidget.ScrollStrip:pageY(p) -- top of the thumb when page p is shown
@@ -769,7 +796,9 @@ end
 function NotesListWidget.ScrollStrip:onTapStrip(_, ges)
     if not ges or not ges.pos then return end
     local list, btn_h, track_y, track_h = self.list, self.btn_h, self.track_y, self.track_h
-    local y = ges.pos.y - self.strip_y
+    -- dimen.y is where the strip really starts on the screen (window offset + border included),
+    -- which is what the tap's absolute y has to be measured from
+    local y = ges.pos.y - (self.dimen and self.dimen.y or self.strip_y)
     if self.has_chevrons and y < btn_h then
         if self.up_enabled then list:onGotoPrevPage() end
     elseif self.has_chevrons and y >= self.strip_h - btn_h then
@@ -828,7 +857,7 @@ function NotesListWidget:createFooter()
         local strip_w = SB_STRIP_WIDTH
         local strip_x = self.sb_x
         local strip_y = self.title_height + SB_MARGIN_V_TOP
-        local strip_h = self.height - strip_y - SB_MARGIN_V_BOTTOM
+        local strip_h = (self.inner_h or self.height) - strip_y - SB_MARGIN_V_BOTTOM
         local btn_h = has_chevrons and strip_w or 0 -- square arrow buttons, as before
         local page_label = TextWidget:new{
             text = string.format("%d/%d", self.current_page, self.total_pages),
@@ -857,7 +886,9 @@ function NotesListWidget:createFooter()
         local strip = NotesListWidget.ScrollStrip:new{ list = self_ref, strip_x = strip_x, strip_y = strip_y,
             strip_w = strip_w, strip_h = strip_h, btn_h = btn_h, has_chevrons = has_chevrons, up_enabled = up_enabled,
             dn_enabled = dn_enabled, track_y = track_y, track_h = track_h, total = total, thumb_h = thumb_h,
-            travel = travel, icon_size = icon_size, up_icon = up_icon, dn_icon = dn_icon, marks = marks, page_label = page_label }
+            travel = travel, icon_size = icon_size, up_icon = up_icon, dn_icon = dn_icon, marks = marks, page_label = page_label,
+            -- the window's place on the screen, so its touch area is where it is drawn
+            win_x = self.win_x or 0, win_y = self.win_y or 0, border = self.inset or 0 }
         return VerticalGroup:new{
             VerticalSpan:new{ width = strip_y },
             HorizontalGroup:new{ HorizontalSpan:new{ width = strip_x }, strip },
@@ -868,20 +899,23 @@ function NotesListWidget:createFooter()
         -- also jumps to the first / last page).
         local function goFirst() self.current_page = 1; self:updatePage() end
         local function goLast() self.current_page = self.total_pages; self:updatePage() end
+        -- the bar is drawn for the content width, exactly like the list above it (inner_w), so
+        -- both stop at the window's inside edge
+        local iw = self.inner_w or self.width
         local bar = NotesListWidget.navBar{
-            width = self.width, label = string.format("%d / %d", self.current_page, self.total_pages),
+            width = iw, label = string.format("%d / %d", self.current_page, self.total_pages),
             has_prev = self.current_page > 1, has_next = self.current_page < self.total_pages,
             first = goFirst, prev = function() self:onGotoPrevPage() end,
             next = function() self:onGotoNextPage() end, last = goLast,
-            side = Screen:scaleBySize(12) - Screen:scaleBySize(10), -- mockup padding minus the button's own
+            side = math.max(0, getHMargin() + Size.padding.default - Screen:scaleBySize(10)),
         }
         return BottomContainer:new{
-            dimen = Geom:new{ w = self.width, h = self.height },
+            dimen = Geom:new{ w = iw, h = self.inner_h or self.height },
             FrameContainer:new{
-                width = self.width, padding = 0, margin = 0, bordersize = 0,
+                width = iw, padding = 0, margin = 0, bordersize = 0,
                 background = BlitBuffer.COLOR_WHITE,
                 VerticalGroup:new{
-                    LineWidget:new{ dimen = Geom:new{ w = self.width, h = Size.line.medium }, background = COLORS.line },
+                    LineWidget:new{ dimen = Geom:new{ w = iw, h = Size.line.medium }, background = COLORS.line },
                     bar,
                 },
             },
@@ -1221,7 +1255,7 @@ end
 
 -- Top bar, tab row and (when filters are on) the active-filter row. Height is self.title_height.
 function NotesListWidget:buildHeader()
-    local w = self.width
+    local w = self.inner_w or self.width
     local side = Screen:scaleBySize(8)
     local h_pad = getHMargin() + Size.padding.default
     if h_pad > Screen:scaleBySize(24) then h_pad = Screen:scaleBySize(24) end
@@ -1634,41 +1668,82 @@ function NotesListWidget:updatePage()
         end
     end
 
+    -- The window's place on the screen has to be known before anything that registers a touch
+    -- area is built (the scrollbar strip does): working it out from the sizes here, not later.
+    if self.windowed then
+        local mode = self.window_mode
+        if mode == "left" then
+            self.win_x = 0
+        elseif mode == "right" then
+            self.win_x = self.screen_w - self.width
+        else -- "center": 80% of both ways, in the middle
+            self.win_x = math.floor((self.screen_w - self.width) / 2)
+        end
+        self.win_y = math.floor((self.screen_h - self.height) / 2)
+    else
+        self.win_x, self.win_y = 0, 0
+    end
+
     local footer = self:createFooter()
     self.tap_rows = tap_rows
     self.tap_rows_origin_y = self.title_height
     local list_height = self.height - self.title_height - self.footer_height
+    -- everything is laid out inside the window's borders (see computeLayout)
+    local inner_w = self.inner_w or self.width
 
     local content = OverlapGroup:new{
         allow_mirroring = false,
-        dimen = Geom:new{ w = self.width, h = self.height },
+        dimen = Geom:new{ w = inner_w, h = self.inner_h or self.height },
         VerticalGroup:new{
             align = "left",
             header,
-            TopContainer:new{ dimen = Geom:new{ w = self.width, h = list_height }, notes_group },
+            TopContainer:new{ dimen = Geom:new{ w = inner_w, h = list_height }, notes_group },
         },
         footer,
     }
 
-    self[1] = FrameContainer:new{
-        width = self.width, height = self.height, padding = 0, margin = 0, bordersize = 0,
+    -- The widget itself is always as big as the screen (it takes the whole screen for input), with
+    -- the list inside: the full page, or a window placed left / right / in the middle.
+    -- FrameContainer adds its border *around* width/height, so both are taken off here: the frame's
+    -- total size stays exactly self.width x self.height, and the content (layouted for inner_w,
+    -- which is the same size) sits between the borders.
+    local wb = self.inset or 0
+    local list_frame = FrameContainer:new{
+        width = self.width - wb * 2, height = self.height - wb * 2, padding = 0,
+        margin = 0, bordersize = wb,
         background = BlitBuffer.COLOR_WHITE,
         content,
     }
+    if self.windowed then
+        -- placed by hand from its known size (win_x / win_y were worked out before the footer was
+        -- built, so the scrollbar's touch area already uses them)
+        local screen_dimen = Geom:new{ w = self.screen_w, h = self.screen_h }
+        local placed = OverlapGroup:new{
+            dimen = screen_dimen, allow_mirroring = false,
+            list_frame,
+        }
+        list_frame.overlap_offset = { self.win_x, self.win_y }
+        self[1] = placed
+    else
+        self.win_x, self.win_y = 0, 0
+        self[1] = list_frame
+    end
 
     self.ges_events = self.ges_events or {}
+    -- Everything is placed relative to the list; in a window that starts at (win_x, win_y).
+    local ox, oy = self.win_x or 0, self.win_y or 0
     local tap_height = self.height - self.title_height - self.footer_height
     -- In scrollbar mode, exclude the scrollbar column so taps/swipes there reach the strip
     local tap_width = self.width
     if isScrollbarStyle(pag_style) and self.sb_x and not self.no_scrollbar then
         tap_width = self.sb_x
     end
-    self.ges_events.Tap = { GestureRange:new{ ges = "tap", range = Geom:new{ x = 0, y = self.title_height, w = tap_width, h = tap_height } } }
+    self.ges_events.Tap = { GestureRange:new{ ges = "tap", range = Geom:new{ x = ox, y = oy + self.title_height, w = tap_width, h = tap_height } } }
     -- A hold is always taken (both what it does and what the tap does are settings, so the list has
     -- to handle it whichever way round they are).
-    self.ges_events.Hold = { GestureRange:new{ ges = "hold", range = Geom:new{ x = 0, y = self.title_height, w = tap_width, h = tap_height } } }
+    self.ges_events.Hold = { GestureRange:new{ ges = "hold", range = Geom:new{ x = ox, y = oy + self.title_height, w = tap_width, h = tap_height } } }
     -- Narrow swipe range so the scrollbar column isn't claimed by page-turn swipes
-    local swipe_range = Geom:new{ x = 0, y = 0, w = tap_width, h = self.height }
+    local swipe_range = Geom:new{ x = ox, y = oy, w = tap_width, h = self.height }
     -- A swipe does one thing, and each of the two settings only takes directions the other one
     -- leaves free (Core.swipesClash keeps them apart), so a direction never runs both.
     local swipe_setting = getSwipeSetting()
@@ -1686,6 +1761,9 @@ function NotesListWidget:updatePage()
     self.ges_events.TabSwipeEast  = tab_horiz and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "east" } } or nil
     self.ges_events.TabSwipeNorth = tab_vert and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "north" } } or nil
     self.ges_events.TabSwipeSouth = tab_vert and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "south" } } or nil
+    -- A window closes on a tap outside it; on the full page there is no outside.
+    self.ges_events.TapOutside = self.windowed and { GestureRange:new{ ges = "tap",
+        range = Geom:new{ x = 0, y = 0, w = self.screen_w, h = self.screen_h } } } or nil
 
     UIManager:setDirty(self, "ui")
 end
@@ -3028,7 +3106,8 @@ function NotesListWidget:rowAt(ges)
     if isScrollbarStyle(pag_style) and self.sb_x and not self.no_scrollbar and ges.pos.x >= self.sb_x then
         return
     end
-    local tap_y = ges.pos.y
+    -- a window sits somewhere inside the screen: work in the list's own coordinates
+    local tap_y = ges.pos.y - (self.win_y or 0)
     if tap_y < self.title_height then return end
     local rel_y = tap_y - (self.tap_rows_origin_y or self.title_height)
     for _, row in ipairs(self.tap_rows or {}) do
@@ -3099,6 +3178,28 @@ function NotesListWidget:onNoteGoto(note)
     end
     self:onNoteSelected(note)
 end
+-- A tap outside the window closes it: the same as its close button, so there is no need to aim for
+-- the corner. (Only in windowed mode; on the full page there is no outside.)
+-- When another window of the plugin is open on top (the card, a settings page, a dialog), that tap
+-- belongs to it, not to the list: the list must not close under it.
+function NotesListWidget:onTapOutside(_, ges)
+    if not self.windowed then return end
+    local x, y = self.win_x or 0, self.win_y or 0
+    if ges and ges.pos and ges.pos.x >= x and ges.pos.x < x + self.width
+            and ges.pos.y >= y and ges.pos.y < y + self.height then
+        return -- inside the window: not ours (the window's own handlers take it)
+    end
+    -- A window of the plugin is open on top of the list (the card, a page, a dialog): the tap
+    -- closes that one first, the list stays.
+    for _w, n in pairs(NotesListWidget._windows or {}) do
+        if _w ~= self and self._av_opened_at and n > self._av_opened_at then
+            -- the top window closes itself; the list waits for the next tap
+            return true
+        end
+    end
+    self:onClose()
+    return true
+end
 function NotesListWidget:onClose()
     -- full-screen widget: refresh what was underneath, or e-ink keeps showing the list
     UIManager:close(self, "flashui")
@@ -3125,14 +3226,24 @@ function NotesListWidget:onScreenResize()
     UIManager:setDirty(self, "full")
     return false
 end
+-- When the list appeared, in the same count the windows use (trackWindow): a tap outside the
+-- window belongs to whichever of the plugin's windows was opened last.
+function NotesListWidget:onShow()
+    NotesListWidget._window_n = (NotesListWidget._window_n or 0) + 1
+    self._av_opened_at = NotesListWidget._window_n
+end
 -- Rotation doesn't always reach this widget as an event, so also check the size whenever
 -- we're painted and re-layout (outside the paint) if the screen changed.
+-- The list may be a window narrower than the screen, so what has to be compared is the screen the
+-- layout was worked out for (screen_w/screen_h), not the widget's own size: comparing the latter
+-- made this repaint forever whenever the list was not full screen.
 function NotesListWidget:paintTo(bb, x, y)
-    if (self.width ~= Screen:getWidth() or self.height ~= Screen:getHeight()) and not self._resize_pending then
+    local sw, sh = Screen:getWidth(), Screen:getHeight()
+    if (self.screen_w ~= sw or self.screen_h ~= sh) and not self._resize_pending then
         self._resize_pending = true
         UIManager:nextTick(function()
             self._resize_pending = nil
-            if self.width ~= Screen:getWidth() or self.height ~= Screen:getHeight() then
+            if self.screen_w ~= Screen:getWidth() or self.screen_h ~= Screen:getHeight() then
                 self:onScreenResize()
             end
         end)
@@ -3234,7 +3345,8 @@ function ListPicker:init()
         Core.Page.watchResize(self)
         Core.Page.forwardGestures(self)
     end
-    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.host = Core.hostArea(self.list)
+    Core.takeWholeScreen(self) -- drawn on the window, but a tap beside it closes the picker
     local af = self.list.active_filter or {}
     self.list.active_filter = af
     self.saved_inc = deepCopy(af[self.inc_key])
@@ -3304,7 +3416,9 @@ function ListPicker:visibleItems()
     return out
 end
 function ListPicker:build()
-    local W, H = Screen:getWidth(), Screen:getHeight()
+    local host = self.host or Core.hostArea(self.list)
+    self.host = host
+    local W, H = host.w, host.h
     local P = Screen:scaleBySize(24)
     local inner = W - P * 2
     local thin = Size.border.button
@@ -3327,7 +3441,7 @@ end
     local header = Core.Page.header(self, self.title, function() self:onClose() end, nil, false, function()
         self:onClose()
         if self.list.filter_screen then self.list.filter_screen:onClose() end
-    end)
+    end, W)
 
     -- controls: mode switch, search, "N of M selected", Clear
     local controls = VerticalGroup:new{ align = "left" }
@@ -3463,14 +3577,15 @@ end
     end
 
     local footer = Core.Page.footer(function() self:onClose() end, Core.Page.countText(#(self.list.filtered_notes or {}), self.list),
-        function() self:onDone() end)
+        function() self:onDone() end, W)
 
     local avail = H - top:getSize().h - footer:getSize().h
     local body = Core.Page.paged(self, W, avail, rows, { left = P })
-    self[1] = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0, background = BlitBuffer.COLOR_WHITE,
+    local frame = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0, background = BlitBuffer.COLOR_WHITE,
         OverlapGroup:new{ dimen = Geom:new{ w = W, h = H }, allow_mirroring = false,
             VerticalGroup:new{ align = "left", top, body },
             BottomContainer:new{ dimen = Geom:new{ w = W, h = H }, footer } } }
+    self[1] = Core.placeInHost(frame, host, W, H)
 end
 function ListPicker:askQuery()
     local InputDialog = require("ui/widget/inputdialog")
@@ -3497,6 +3612,8 @@ function ListPicker:onDone()
     if self.on_done then self.on_done() end
     return true
 end
+-- a tap beside the window cancels, as its Cancel button does
+function ListPicker:onTapOutside(_, ges) return Core.closeOnTapOutside(self, ges) end
 function ListPicker:onClose()
     local af = self.list.active_filter
     af[self.inc_key] = self.saved_inc
@@ -3521,11 +3638,14 @@ function SortPicker:init()
         Core.Page.watchResize(self)
         Core.Page.forwardGestures(self)
     end
-    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.host = Core.hostArea(self.list)
+    Core.takeWholeScreen(self)
     self.saved_sorts = SortState.snapshot()
     if Device:hasKeys() then self.key_events.Close = { { Input.group.Back } } end
     self:build()
 end
+-- a tap beside the window closes the page (Cancel brings the sort order back)
+function SortPicker:onTapOutside(_, ges) return Core.closeOnTapOutside(self, ges) end
 function SortPicker:changed()
     self.list:applySort()
     self.list:applyFilter()
@@ -3533,7 +3653,9 @@ function SortPicker:changed()
     UIManager:setDirty(self, "ui")
 end
 function SortPicker:build()
-    local W, H = Screen:getWidth(), Screen:getHeight()
+    local host = self.host or Core.hostArea(self.list)
+    self.host = host
+    local W, H = host.w, host.h
     local P = Screen:scaleBySize(24)
     local inner = W - P * 2
     local thin = Size.border.button
@@ -3576,15 +3698,16 @@ function SortPicker:build()
     local header = Core.Page.header(self, _("Sort"), function() self:onClose() end, nil, false, function()
         self:onClose()
         if self.list.filter_screen then self.list.filter_screen:onClose() end
-    end)
+    end, W)
     local footer = Core.Page.footer(function() self:onClose() end, Core.Page.countText(#(self.list.filtered_notes or {}), self.list),
-        function() self:onDone() end)
+        function() self:onDone() end, W)
     local avail = H - header:getSize().h - footer:getSize().h
     local body = Core.Page.paged(self, W, avail, rows, { left = P })
-    self[1] = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0, background = BlitBuffer.COLOR_WHITE,
+    local frame = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0, background = BlitBuffer.COLOR_WHITE,
         OverlapGroup:new{ dimen = Geom:new{ w = W, h = H }, allow_mirroring = false,
             VerticalGroup:new{ align = "left", header, body },
             BottomContainer:new{ dimen = Geom:new{ w = W, h = H }, footer } } }
+    self[1] = Core.placeInHost(frame, host, W, H)
 end
 function SortPicker:onDone()
     UIManager:close(self, "flashui")
@@ -3765,10 +3888,13 @@ function NotesListWidget.SubPage:init()
         Core.Page.watchResize(self)
         Core.Page.forwardGestures(self)
     end
-    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.host = Core.hostArea(self.list)
+    Core.takeWholeScreen(self)
     if Device:hasKeys() then self.key_events.Close = { { Input.group.Back } } end
     self:build()
 end
+-- a tap beside the window closes the sub page (the Settings page under it comes back)
+function NotesListWidget.SubPage:onTapOutside(_, ges) return Core.closeOnTapOutside(self, ges) end
 function NotesListWidget.SubPage:rebuild()
     self:build()
     UIManager:setDirty(self, "ui")
@@ -3785,7 +3911,9 @@ function NotesListWidget.SubPage.fontName(path)
 end
 function NotesListWidget.SubPage:build()
     local list = self.list
-    local W, H = Screen:getWidth(), Screen:getHeight()
+    local host = self.host or Core.hostArea(list)
+    self.host = host
+    local W, H = host.w, host.h
     local P = Screen:scaleBySize(24)
     local inner = W - P * 2
     local face15 = Font:getFace("cfont", 15 + getSettingsFontShift())
@@ -3825,12 +3953,13 @@ function NotesListWidget.SubPage:build()
     end
     local header = Core.Page.header(self, self.title, function() self:onClose() end, nil, false, function()
         Core.Page.exitAll(self); self.list:refresh()
-    end)
+    end, W)
     local avail = H - header:getSize().h
     local body_widget = Core.Page.paged(self, W, avail, body, { fixed = 4 })
-    self[1] = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0,
+    local frame = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0,
         background = BlitBuffer.COLOR_WHITE,
         VerticalGroup:new{ align = "left", header, body_widget } }
+    self[1] = Core.placeInHost(frame, host, W, H)
 end
 end
 
