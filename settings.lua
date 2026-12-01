@@ -108,6 +108,10 @@ function FilterScreen:init()
     -- Core.Page exists only once main.lua has loaded, so install the hooks here
     if not self.page_hooks then
         self.page_hooks = true
+        Core.Page.watchResize(self)
+        -- so the gestures the page doesn't use still reach the reader, and so the swipes
+        -- Core.Page.paged registers (turning its pages) are delivered at all
+        Core.Page.forwardGestures(self)
     end
     -- the area the page is drawn in: the list's window when the list is one, else the full screen
     self.host = Core.hostArea(self.list)
@@ -137,7 +141,10 @@ function FilterScreen:build()
     normalizeColorStyle(af)
     local host = self.host or Core.hostArea(list)
     self.host = host
-    local W, H = host.w, host.h
+    -- The page is drawn with the same black outline the list has: the border is painted inside
+    -- the host area, so everything below is laid out for what is left between the borders.
+    local bw = Size.border.window
+    local W, H = host.w - bw * 2, host.h - bw * 2
     local P = Screen:scaleBySize(24)
     local inner = W - P * 2
     local thin = Size.border.button
@@ -479,16 +486,21 @@ function FilterScreen:build()
 
     -- body scrolls when it doesn't fit (landscape, small screens)
     local avail = H - header:getSize().h - footer:getSize().h
-    local body_widget = Core.Page.paged(self, W, avail, body)
-    local page_frame = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0,
+    -- any_direction: this page has no tabs, so a swipe either way turns its pages
+    local body_widget = Core.Page.paged(self, W, avail, body, { any_direction = true })
+    -- the same black outline the list has (painted inside the host area); W x H is what is left
+    -- between the borders, which is the size everything above was laid out for
+    local bw = Size.border.window
+    local page_frame = FrameContainer:new{ width = W + bw * 2, height = H + bw * 2, padding = 0, margin = 0, bordersize = bw,
         background = BlitBuffer.COLOR_WHITE,
         OverlapGroup:new{ dimen = Geom:new{ w = W, h = H }, allow_mirroring = false,
             VerticalGroup:new{ align = "left", header, body_widget },
             BottomContainer:new{ dimen = Geom:new{ w = W, h = H }, footer },
         },
     }
-    -- a window list draws this page at the window's place, not at the screen's
-    self[1] = Core.placeInHost(page_frame, host, W, H)
+    -- a window list draws this page at the window's place, not at the screen's (the full host
+    -- area: the page frame is what is left between its borders)
+    self[1] = Core.placeInHost(page_frame, host, host.w, host.h)
 end
 function FilterScreen:showTextFilters()
     local ButtonDialog = require("ui/widget/buttondialog")
@@ -542,6 +554,10 @@ function SS:init()
     -- Core.Page exists only once main.lua has loaded, so install the hooks here
     if not self.page_hooks then
         self.page_hooks = true
+        Core.Page.watchResize(self)
+        -- the gestures the page doesn't use reach the reader, and the swipes Core.Page.paged
+        -- registers (turning its pages) are delivered at all
+        Core.Page.forwardGestures(self)
     end
     self.host = Core.hostArea(self.list)
     -- The page is drawn on the list's window, but it takes taps on the whole screen: a tap beside
@@ -573,7 +589,9 @@ end
 function SS:build()
     local host = self.host or Core.hostArea(self.list)
     self.host = host
-    local W, H = host.w, host.h
+    -- the same black outline the list has (painted inside the host area)
+    local bw = Size.border.window
+    local W, H = host.w - bw * 2, host.h - bw * 2
     local P = Screen:scaleBySize(24)
     local inner = W - P * 2
     local thin = Size.border.button
@@ -1038,6 +1056,53 @@ function SS:build()
             function(v) Core.setSwipePages(v); self:changed() end))
         add(segment(_("Swipe to switch tabs"), swipe_labels, Core.getSwipeTabSetting(),
             function(v) Core.setSwipeTabs(v); self:changed() end))
+        -- Which tab the list opens on, as a row of pills like the card's own choices (a button
+        -- dialog for eight entries reads like a menu of other things). A tab that is not on the
+        -- list (no book open, nothing with that style) is skipped when the list opens.
+        do
+            local start_face = Font:getFace("cfont", 13 + page_shift)
+            local chip_h = Screen:scaleBySize(36)
+            local chip_gap = Screen:scaleBySize(6)
+            local pad = Screen:scaleBySize(12)
+            local thick = Size.border.thick
+            local CHIP_LINE = COLORS.line
+            local current = Core.getStartTab()
+            local rows_group = VerticalGroup:new{ align = "left" }
+            local row, row_w = HorizontalGroup:new{ align = "center" }, 0
+            local function newRow()
+                if row_w > 0 then table.insert(rows_group, row); table.insert(rows_group, VerticalSpan:new{ width = chip_gap }) end
+                row, row_w = HorizontalGroup:new{ align = "center" }, 0
+            end
+            for _i, t in ipairs(Core.START_TABS) do
+                local key, label = t[1], _(t[2])
+                local on = (key == current)
+                -- widths from the bold version, so choosing one never reflows the rows
+                local widest = TextWidget:new{ text = label, face = start_face, bold = true }:getSize().w
+                local chip_w = pad * 2 + widest
+                local chip = TapBox:new{
+                    Pill:new{
+                        width = chip_w, height = chip_h,
+                        TextWidget:new{ text = label, face = start_face, bold = on },
+                        fill = BlitBuffer.COLOR_WHITE,
+                        border = on and thick or thin,
+                        border_color = on and BlitBuffer.COLOR_BLACK or CHIP_LINE,
+                    },
+                    callback = function()
+                        if not on then
+                            setSetting("start_tab", key)
+                            self:changed()
+                        end
+                    end,
+                }
+                if row_w > 0 and row_w + chip_gap + chip_w > inner then newRow() end
+                if row_w > 0 then table.insert(row, HorizontalSpan:new{ width = chip_gap }); row_w = row_w + chip_gap end
+                table.insert(row, chip)
+                row_w = row_w + chip_w
+            end
+            if row_w > 0 then table.insert(rows_group, row) end
+            add(padded(TextWidget:new{ text = _("Opens on"), face = face15 }))
+            add(padded(rows_group))
+        end
         add(segment(_("Tapping an annotation"), { { "goto", _("Goes to the highlight") },
             { "card", _("Opens the card") } }, getTapSetting(),
             function(v) setSetting("tap_action", v); self:changed() end))
@@ -1131,11 +1196,13 @@ function SS:build()
         }
     end
     local avail = H - top_group:getSize().h - (footer and footer:getSize().h or 0)
-    local body_widget = Core.Page.paged(self, W, avail, body)
-    local page_frame = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0,
+    -- any_direction: no tabs here, so a swipe either way turns the pages
+    local body_widget = Core.Page.paged(self, W, avail, body, { any_direction = true })
+    local bw = Size.border.window
+    local page_frame = FrameContainer:new{ width = W + bw * 2, height = H + bw * 2, padding = 0, margin = 0, bordersize = bw,
         background = BlitBuffer.COLOR_WHITE,
         VerticalGroup:new{ align = "left", top_group, body_widget, footer } }
-    self[1] = Core.placeInHost(page_frame, host, W, H)
+    self[1] = Core.placeInHost(page_frame, host, host.w, host.h)
 end
 -- SS lives in this `do` scope (it keeps the chunk's local count down), so it is handed out here.
 SettingsScreens.SettingsScreen = SS
