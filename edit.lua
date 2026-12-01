@@ -298,11 +298,11 @@ function View:editNote(note, parent_widget, on_done, start_text, sheet)
         if on_done then on_done() end
     end
     local row = {}
+    table.insert(row, { text = _("Cancel"), id = "close", callback = function() UIManager:close(input_dialog) end })
     if has_note then
         -- blank input deletes the note too; this just says so
         table.insert(row, { text = _("Remove note"), callback = function() save("") end })
     end
-    table.insert(row, { text = _("Cancel"), id = "close", callback = function() UIManager:close(input_dialog) end })
     -- Save last in the row (unpack(row) in the middle of a table keeps only its first button,
     -- which lost Cancel whenever there was a note)
     table.insert(row, {
