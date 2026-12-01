@@ -909,16 +909,16 @@ function NotesListWidget:createFooter()
             next = function() self:onGotoNextPage() end, last = goLast,
             side = math.max(0, getHMargin() + Size.padding.default - Screen:scaleBySize(10)),
         }
-        return BottomContainer:new{
-            dimen = Geom:new{ w = iw, h = self.inner_h or self.height },
-            FrameContainer:new{
-                width = iw, padding = 0, margin = 0, bordersize = 0,
-                background = BlitBuffer.COLOR_WHITE,
-                VerticalGroup:new{
-                    LineWidget:new{ dimen = Geom:new{ w = iw, h = Size.line.medium }, background = COLORS.line },
-                    bar,
-                },
-            },
+        -- A plain vertical group, exactly `iw` wide: put in OverlapGroup by the caller (which draws
+        -- it at the top left), with the space above it pushing it to the bottom of the list. No
+        -- BottomContainer / FrameContainer here: those centring / border arithmetic is what
+        -- shifted the bar a few pixels off the text column.
+        local above = (self.inner_h or self.height) - FOOTER_BAR_HEIGHT - Size.line.medium
+        return VerticalGroup:new{
+            align = "left",
+            VerticalSpan:new{ width = math.max(0, above) },
+            LineWidget:new{ dimen = Geom:new{ w = iw, h = Size.line.medium }, background = COLORS.line },
+            bar,
         }
     end
 end
@@ -1704,12 +1704,13 @@ function NotesListWidget:updatePage()
 
     -- The widget itself is always as big as the screen (it takes the whole screen for input), with
     -- the list inside: the full page, or a window placed left / right / in the middle.
-    -- FrameContainer adds its border *around* width/height, so both are taken off here: the frame's
-    -- total size stays exactly self.width x self.height, and the content (layouted for inner_w,
-    -- which is the same size) sits between the borders.
+    -- FrameContainer paints its border INSIDE width/height (paintBorder at x, width) and puts the
+    -- content inside that border, so width/height are the window's own size. Taking the border off
+    -- them as well (width - 2*wb) made the whole frame a border's width smaller than the window:
+    -- its right edge, and so the right border, ended before the window did.
     local wb = self.inset or 0
     local list_frame = FrameContainer:new{
-        width = self.width - wb * 2, height = self.height - wb * 2, padding = 0,
+        width = self.width, height = self.height, padding = 0,
         margin = 0, bordersize = wb,
         background = BlitBuffer.COLOR_WHITE,
         content,
