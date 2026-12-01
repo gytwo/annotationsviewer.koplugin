@@ -189,6 +189,126 @@ end
 -- The window's share of the screen (80% of the width; the centre window takes 80% of both).
 function Core.LIST_WINDOW_PCT() return 80 end
 
+-- The table of contents of the book open in the reader, or nil. KOReader builds it from the
+-- document (ui.toc / ui.document:getToc()), so it only exists while a book is open.
+-- Each item has title, page, depth and xpointer, as ReaderToc fills them.
+function Core.getOpenBookToc()
+    local ok, ReaderUI = pcall(require, "apps/reader/readerui")
+    local ui = ok and ReaderUI and ReaderUI.instance
+    if not ui or not ui.document or not ui.toc then return nil end
+    local toc = ui.toc
+    if not toc.toc then
+        local ok_fill = pcall(toc.fillToc, toc)
+        if not ok_fill or not toc.toc then return nil end
+    end
+    return toc.toc, ui
+end
+
+-- A table of contents as the Contents tab shows it: the flat list from ReaderToc, with each item
+-- given an index and whether it has children (the next item is deeper), then the items that are
+-- visible with `expanded` folding the rest away. SideToc works the same way.
+-- The key used to remember what is expanded: the xpointer when there is one, else the index.
+function Core.tocKey(item, index)
+    return item.xpointer or ("index:" .. tostring(index))
+end
+
+function Core.tocIndex(items)
+    for i, item in ipairs(items or {}) do
+        item.index = i
+        local nxt = items[i + 1]
+        item.has_children = nxt ~= nil and (tonumber(nxt.depth) or 1) > (tonumber(item.depth) or 1)
+    end
+    return items
+end
+
+-- The items visible with `expanded`: walking the flat list, everything after a collapsed item that
+-- is deeper than it stays hidden until the next item at its own depth or shallower.
+-- TOC_COLLAPSE_DEPTH: how many levels start out open when the list is first opened. The Contents
+-- tab wants everything folded except the way down to the chapter being read, so it sets this to 1
+-- (only the top level open) and Core.tocOpenPath() says which parents to open on top of that.
+Core.TOC_COLLAPSE_DEPTH = 1
+
+function Core.visibleTocItems(items, expanded)
+    local out = {}
+    local hidden_below -- depth of the collapsed item being skipped, nil when nothing is skipped
+    for i, item in ipairs(items or {}) do
+        local depth = tonumber(item.depth) or 1
+        if hidden_below and depth <= hidden_below then hidden_below = nil end
+        if not hidden_below then
+            table.insert(out, item)
+            if item.has_children then
+                -- the reader's choice wins; without one, the first TOC_COLLAPSE_DEPTH levels are
+                -- open and anything deeper starts folded
+                local choice = expanded and expanded[Core.tocKey(item, i)]
+                local folded = choice == nil and depth >= Core.TOC_COLLAPSE_DEPTH or choice == false
+                if folded then hidden_below = depth end
+            end
+        end
+    end
+    return out
+end
+
+-- The index (in the flat list) of the chapter being read, or nil. ReaderToc knows it from the
+-- page (PDF, CBZ) or from the xpointer (EPUB and the like), exactly as SideToc asks it.
+function Core.currentTocIndex(ui)
+    if not ui or not ui.toc or not ui.document then return nil end
+    local ok, index = pcall(function()
+        if ui.rolling then
+            return ui.toc:getTocIndexByPage(ui.document:getXPointer())
+        end
+        local page = ui.view and ui.view.state and ui.view.state.page
+        return page and ui.toc:getTocIndexByPage(page)
+    end)
+    if ok and tonumber(index) then return tonumber(index) end
+    return nil
+end
+
+-- The entries that have to be open for `index` to be on screen: its parents, outermost first. The
+-- item itself is included when it has children (its own sub-chapters stay folded).
+function Core.tocOpenPath(items, index)
+    if not index or not items or not items[index] then return {} end
+    local path = {}
+    local want = (tonumber(items[index].depth) or 1) - 1 -- the deepest parent level wanted
+    for i = index - 1, 1, -1 do
+        local depth = tonumber(items[i].depth) or 1
+        if depth <= want then
+            table.insert(path, 1, i)
+            want = depth - 1
+            if want < 1 then break end
+        end
+    end
+    return path
+end
+
+-- Which tab the list opens on: "all" (the default), "toc", a style key ("underscore", "lighten",
+-- "invert", "strikeout"), "custom" or "bookmarks".
+function Core.getStartTab() return Core.getSetting("start_tab", "all") end
+
+-- The tabs in the order they are offered, with the names the setting stores.
+Core.START_TABS = { { "toc", "Table of contents" }, { "all", "All" },
+    { "underscore", "Underline" }, { "lighten", "Lighten" }, { "invert", "Invert" },
+    { "strikeout", "Strikeout" }, { "custom", "Custom" }, { "bookmarks", "Bookmarks" } }
+
+-- The tab the list should open on, as a notes_presence value (nil for All). A tab that is not
+-- there for this list (no book open, nothing with that style ...) is skipped and the next one
+-- that is shown is used, so the list never opens on a tab that does not exist.
+-- shown: the test for "this tab is on the list" (the list's own tabKeys); wanted: the setting.
+function Core.resolveStartTab(wanted, shown)
+    local order = {}
+    for _i, t in ipairs(Core.START_TABS) do order[#order + 1] = t[1] end
+    local start = 1
+    for i, k in ipairs(order) do if k == wanted then start = i break end end
+    for n = 0, #order - 1 do
+        local k = order[(start - 1 + n) % #order + 1]
+        if shown(k) then
+            -- All is "no presence at all": nil, not the string "all" (a `k == "all" and nil or k`
+            -- would give "all" back, because nil is false in Lua)
+            if k == "all" then return nil end
+            return k
+        end
+    end
+    return nil -- nothing shown at all: All
+end
 -- The area the plugin's windows are laid out in: the whole screen, or the list's window when the
 -- list was opened as a window. Every screen the plugin shows (the card, Settings, the pickers)
 -- takes this, so it sits on the list's window instead of on the screen behind it.
