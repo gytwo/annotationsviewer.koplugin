@@ -1764,3 +1764,6 @@ msgstr ""
 #: main.lua:5447
 msgid "to the clipboard"
 msgstr ""
+
+msgid "Start tab"
+msgstr ""
