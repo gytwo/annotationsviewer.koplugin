@@ -145,6 +145,8 @@ local AnnotationSheet = InputContainer:extend{
     note = nil, viewer = nil, parent_widget = nil,
 }
 function AnnotationSheet:init()
+    -- the tap area is the whole screen (a tap anywhere outside the sheet closes it); where the
+    -- sheet itself sits follows the list's window, see build()
     self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
     self.ges_events = {
         TapOutside = { GestureRange:new{ ges = "tap", range = self.dimen } },
@@ -259,12 +261,23 @@ local function decoratedText(tw, deco, color)
         VerticalGroup:new{ VerticalSpan:new{ width = math.floor(sz.h * 0.55) }, line } }
 end
 
+-- The area the sheet is laid out in: the whole screen, or the list's window when the list was
+-- opened as a window (80% wide, left / right / centred). Everything below - the sheet's width, its
+-- bottom edge, the tap area around it - follows that area, so a window's card sits at the window's
+-- bottom rather than at the screen's.
+function AnnotationSheet:hostArea()
+    return Core.hostArea(self.parent_widget)
+end
+
 function AnnotationSheet:build()
     local note, viewer, parent = self.note, self.viewer, self.parent_widget
     local nw = Core.NoteWrapper:new(note)
-    local W, H = Screen:getWidth(), Screen:getHeight()
-    -- tap outside: the whole of the current screen (also after a rotation)
-    self.ges_events.TapOutside = { GestureRange:new{ ges = "tap", range = Geom:new{ x = 0, y = 0, w = W, h = H } } }
+    local host = self:hostArea()
+    local W, H = host.w, host.h
+    -- tap outside: the whole of the current screen (also after a rotation); the sheet works out
+    -- which taps are outside it in onTapOutside
+    local sw, sh = Screen:getWidth(), Screen:getHeight()
+    self.ges_events.TapOutside = { GestureRange:new{ ges = "tap", range = Geom:new{ x = 0, y = 0, w = sw, h = sh } } }
     -- bottom sheet as in the mockup: full width (in landscape no wider than the list column)
     local sheet_w = W
     if W > H then sheet_w = math.min(W, math.floor(H * 1.1)) end
@@ -659,18 +672,29 @@ function AnnotationSheet:build()
         group,
     }
     local sheet_h = self.sheet:getSize().h
-    self[1] = BottomContainer:new{
+    -- The sheet spans the host's width exactly (window width when the list is a window), so its
+    -- outline lines up with the list's own edge. LeftContainer pins it at x = 0 of the host area:
+    -- a centring container would shift it by half the difference of two rounded sizes.
+    local inner_box = BottomContainer:new{
         dimen = Geom:new{ w = W, h = H },
-        CenterContainer:new{ dimen = Geom:new{ w = W, h = sheet_h }, self.sheet },
+        LeftContainer:new{ dimen = Geom:new{ w = W, h = sheet_h }, self.sheet },
     }
+    self.host = host
+    self[1] = Core.placeInHost(inner_box, host, W, H)
 end
 function AnnotationSheet:rebuild()
     self:build()
     UIManager:setDirty(self, "ui")
 end
 function AnnotationSheet:onTapOutside(_, ges)
+    local pos = ges and ges.pos
+    if not pos then return true end
+    -- The sheet's own place on screen: its dimen is kept up to date by paintTo. Until it has been
+    -- painted there is nothing of it to tap "outside" of, and the tap being handled is the one
+    -- that opened it.
     local d = self.sheet and self.sheet.dimen
-    if d and ges and ges.pos and ges.pos:intersectWith(d) then return true end
+    if not d or (d.w or 0) <= 0 or (d.h or 0) <= 0 then return true end
+    if pos:intersectWith(d) then return true end
     self:onClose()
     return true
 end
