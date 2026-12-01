@@ -580,7 +580,7 @@ function AllNotesViewer.guardAllHandlers(self)
         "showNoteDetails", "showNotesForBook", "openBookAtNote", "editNote", "editCloze",
         "editQuestion", "setHighlightField", "confirmDelete", "deleteAnnotation",
         "updateHighlightStyle", "updateHighlightColor", "saveNoteEdit", "reloadAnnotations",
-        "clearBookCache", "showBookFile", "showColorPicker", "showStylePicker",
+        "clearBookCache", "showBookFile", "showColorPicker", "showStylePicker", "showDetails",
     }
     for _i, name in ipairs(names) do
         local fn = AllNotesViewer[name]
