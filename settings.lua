@@ -1012,9 +1012,15 @@ function SS:build()
             { "scrollbar_chevrons", _("Scrollbar + buttons") } }, getPaginationStyle(),
             function(v) setSetting("pagination_style", v); self:changed() end))
         add(toggle(_("Marks on the scrollbar"), _("Where a new book, author, month or chapter starts, by sort order"), "sb_book_marks", getScrollbarBookMarks))
-        add(segment(_("Swipe to turn pages"), { { "both", _("Both") }, { "horizontal", _("Horizontal") },
-            { "vertical", _("Vertical") }, { "disabled", _("Off") } }, getSwipeSetting(),
-            function(v) setSetting("swipe_direction", v); self:changed() end))
+        -- A swipe does one thing: it turns pages or it steps through the tabs, never both, so the
+        -- two settings never use the same direction (Core.swipesClash). Choosing a direction for
+        -- one takes it away from the other, which is set to the direction still free (or off).
+        local swipe_labels = { { "both", _("Both") }, { "horizontal", _("Horizontal") },
+            { "vertical", _("Vertical") }, { "disabled", _("Off") } }
+        add(segment(_("Swipe to turn pages"), swipe_labels, getSwipeSetting(),
+            function(v) Core.setSwipePages(v); self:changed() end))
+        add(segment(_("Swipe to switch tabs"), swipe_labels, Core.getSwipeTabSetting(),
+            function(v) Core.setSwipeTabs(v); self:changed() end))
         add(segment(_("Tapping an annotation"), { { "goto", _("Goes to the highlight") },
             { "card", _("Opens the card") } }, getTapSetting(),
             function(v) setSetting("tap_action", v); self:changed() end))
