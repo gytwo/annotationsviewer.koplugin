@@ -1391,6 +1391,26 @@ msgstr "滑動翻頁"
 msgid "Swipe to switch tabs"
 msgstr "滑動切換頁籤"
 
+#: settings.lua
+msgid "List as a window"
+msgstr "清單視窗"
+
+#: settings.lua
+msgid "Full screen"
+msgstr "全螢幕"
+
+#: settings.lua
+msgid "80%, left"
+msgstr "80% 靠左"
+
+#: settings.lua
+msgid "80%, right"
+msgstr "80% 靠右"
+
+#: settings.lua
+msgid "Centred"
+msgstr "置中"
+
 #: main.lua:6269
 msgid "Vertical"
 msgstr "垂直"
