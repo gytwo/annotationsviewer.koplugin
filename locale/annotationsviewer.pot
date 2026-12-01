@@ -1365,6 +1365,10 @@ msgstr ""
 msgid "Swipe to turn pages"
 msgstr ""
 
+#: settings.lua
+msgid "Swipe to switch tabs"
+msgstr ""
+
 #: main.lua:6269
 msgid "Vertical"
 msgstr ""
