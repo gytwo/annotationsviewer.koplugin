@@ -1425,14 +1425,14 @@ local function filterToString(filter, skip_presence)
     end
     -- the tabs already show this, so the header row can leave it out
     if not skip_presence then
-        if filter.notes_presence == "only" then
-            table.insert(parts, _("Notes only"))
-        elseif filter.notes_presence == "exclude" then
-            table.insert(parts, _("Without notes"))
-        elseif filter.notes_presence == "bookmarks" then
+        local style_tabs = { underscore = _("Underline"), lighten = _("Lighten"),
+            invert = _("Invert"), strikeout = _("Strikeout") }
+        if filter.notes_presence == "bookmarks" then
             table.insert(parts, _("Bookmarks"))
         elseif filter.notes_presence == "custom" then
             table.insert(parts, _("Custom cover"))
+        elseif style_tabs[filter.notes_presence] then
+            table.insert(parts, style_tabs[filter.notes_presence])
         end
     end
     return #parts > 0 and table.concat(parts, "; ") or ""
