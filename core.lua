@@ -177,7 +177,60 @@ function Core.getHideDupTitle() return Core.getSetting("hide_dup_title", true) ~
 
 function Core.getHideDupInfo() return Core.getSetting("hide_dup_info", true) ~= false end
 
-function Core.getSwipeSetting() return Core.getSetting("swipe_direction", "both") end
+-- Up/down turns the pages, left/right steps through the tabs: one swipe does one thing.
+function Core.getSwipeSetting() return Core.getSetting("swipe_direction", "vertical") end
+
+-- Swiping between the tabs: a second thing a swipe can do. The same direction can only do one
+-- thing, so a swipe turns pages or steps through the tabs, never both:
+--   - pages "both"       -> tabs must be "disabled"
+--   - pages "horizontal" -> tabs "vertical" or "disabled"
+--   - pages "vertical"   -> tabs "horizontal" or "disabled"
+--   - pages "disabled"   -> tabs may use anything
+-- and the same the other way round.
+local SWIPE_DIRS = { both = { "horizontal", "vertical" }, horizontal = { "horizontal" },
+    vertical = { "vertical" }, disabled = {} }
+
+-- Do these two settings use at least one direction in common? (Then they clash.)
+function Core.swipesClash(a, b)
+    for _i, d in ipairs(SWIPE_DIRS[a] or {}) do
+        for _j, e in ipairs(SWIPE_DIRS[b] or {}) do
+            if d == e then return true end
+        end
+    end
+    return false
+end
+
+-- The tabs' own swipe. A saved value that now clashes with the pages' swipe (the setting may have
+-- been changed later) counts as off.
+function Core.getSwipeTabSetting()
+    local tabs = Core.getSetting("swipe_tabs", "horizontal")
+    if Core.swipesClash(tabs, Core.getSwipeSetting()) then return "disabled" end
+    return tabs
+end
+
+-- Sets one of the two swipes so the other one never takes the same direction: whatever the pages
+-- just took is taken away from the tabs (off, or the direction still free).
+function Core.setSwipePages(value)
+    Core.setSetting("swipe_direction", value)
+    if Core.swipesClash(Core.getSetting("swipe_tabs", "horizontal"), value) then
+        Core.setSetting("swipe_tabs", Core.freeSwipeFor(value))
+    end
+end
+
+function Core.setSwipeTabs(value)
+    Core.setSetting("swipe_tabs", value)
+    if Core.swipesClash(Core.getSwipeSetting(), value) then
+        Core.setSetting("swipe_direction", Core.freeSwipeFor(value))
+    end
+end
+
+-- The value the tabs fall back to when the pages take `pages`: the one direction left, or off.
+function Core.freeSwipeFor(pages)
+    for _i, d in ipairs({ "horizontal", "vertical" }) do
+        if not Core.swipesClash(d, pages) then return d end
+    end
+    return "disabled"
+end
 
 function Core.getTapSetting() return Core.getSetting("tap_action", "goto") == "card" and "card" or "goto" end
 
