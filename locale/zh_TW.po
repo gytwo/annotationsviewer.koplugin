@@ -1387,6 +1387,10 @@ msgstr "水平"
 msgid "Swipe to turn pages"
 msgstr "滑動翻頁"
 
+#: settings.lua
+msgid "Swipe to switch tabs"
+msgstr "滑動切換頁籤"
+
 #: main.lua:6269
 msgid "Vertical"
 msgstr "垂直"
