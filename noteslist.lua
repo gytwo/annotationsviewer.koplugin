@@ -296,6 +296,7 @@ local NotesListWidget = InputContainer:extend{
     width = nil, height = nil, notes_list = nil, filtered_notes = nil,
     viewer = nil, current_page = 1, pages = nil, active_filter = nil,
     single_book = false,
+    start_tab = nil, -- the tab this list was opened for ("bookmarks" ...), see init
     covers_fullscreen = true,
     review_on = false, -- review mode: covered text, a tap reveals one row instead of jumping
 }
@@ -328,7 +329,33 @@ function NotesListWidget:computeLayout()
     else
         self.width, self.height = sw, sh
     end
-    self.dimen = Geom:new{ w = self.width, h = self.height }
+    -- The widget takes the whole screen even when the list is drawn as a window: KOReader hands a
+    -- tap to a widget only inside its dimen, and repaints only that area. With the window's size
+    -- here, the part of the screen beside the window belonged to nobody - a dialog opened from the
+    -- list left its picture there when it closed, and nothing ever repainted it. self.width /
+    -- self.height stay the window's own size, for the layout.
+    self.dimen = Geom:new{ x = 0, y = 0, w = sw, h = sh }
+    -- covers_fullscreen: true only when the list really covers the screen. KOReader repaints from
+    -- the topmost widget that says so downwards, and treats everything under it as hidden; a
+    -- window list that claimed it left the area beside it unpainted for good (a dialog closed over
+    -- it stayed on screen there). As a window it is not fullscreen, so the screens under it are
+    -- painted again - that is what fills the area beside the window.
+    self.covers_fullscreen = not self.windowed
+    -- Where the window sits on the screen. Worked out here, with its size, because everything that
+    -- registers a touch area or places a frame needs it before updatePage gets to it (the
+    -- scrollbar strip, and the Contents tab, which updatePage hands over to at once).
+    if self.windowed then
+        if mode == "left" then
+            self.win_x = 0
+        elseif mode == "right" then
+            self.win_x = sw - self.width
+        else -- "center": 80% of both ways, in the middle
+            self.win_x = math.floor((sw - self.width) / 2)
+        end
+        self.win_y = math.floor((sh - self.height) / 2)
+    else
+        self.win_x, self.win_y = 0, 0
+    end
     -- A window's border is drawn inside its outline, so everything laid out for the list uses the
     -- width left between the borders. With that, the bottom bar and the scrollbar stop at the inner
     -- edge and the right / bottom border stays visible.
@@ -381,12 +408,43 @@ function NotesListWidget:init()
     if first_init then self.review_on = getSetting("review_start_on", false) == true end
     self.review_on = self.review_on and true or false
     NoteItemWidget.review_on = self.review_on
-    if first_init and not (self.active_filter and self.active_filter.notes_presence)
-            and self.tab_totals.all == 0 and self.tab_totals.bookmarks > 0 then
-        self.active_filter = self.active_filter or {}
-        self.active_filter.notes_presence = "bookmarks"
-        self:syncSortTab()
-        self:applyFilter()
+    -- Which tab the list opens on: the "start tab" setting, or - when that tab is not on the list
+    -- (no book open, nothing with that style ...) - the next tab that is. A book (or library) with
+    -- bookmarks but no annotations opens on Bookmarks rather than on an empty list, as before.
+    if first_init then
+        local counts = self.tab_counts or {}
+        local totals = self.tab_totals or {}
+        local function shown(key)
+            if key == "toc" then
+                local items = Core.getOpenBookToc()
+                return items ~= nil and #items > 0
+            elseif key == "all" then
+                return true
+            elseif key == "custom" then
+                return (counts.custom or 0) > 0
+            elseif key == "bookmarks" then
+                return (counts.bookmarks or 0) > 0
+            end
+            return (counts[key] or 0) > 0 -- a style tab
+        end
+        -- start_tab (new{...}): the tab this list was opened for, from a menu entry or a gesture
+        -- that says which one ("Annotations: Bookmarks"). It wins over the "start tab" setting for
+        -- this opening only - the reader asked for that tab by name, and must not be sent to the
+        -- setting's tab instead - and it does not change the setting.
+        local wanted = self.start_tab or Core.getStartTab()
+        -- nothing but bookmarks: open on Bookmarks even if the setting says otherwise
+        if wanted == "all" and (totals.all or 0) == 0 and (totals.bookmarks or 0) > 0 then
+            wanted = "bookmarks"
+        end
+        local presence = Core.resolveStartTab(wanted, shown)
+        local current = self.active_filter and self.active_filter.notes_presence
+        if current == "all" then current = nil end -- an older version could store "all"
+        if presence ~= current then
+            self.active_filter = self.active_filter or {}
+            self.active_filter.notes_presence = presence
+            self:syncSortTab()
+            self:applyFilter()
+        end
     end
     self:calculatePages()
     -- A list opened for one annotation (editing it from the file browser) starts on the page that
@@ -577,6 +635,8 @@ function NotesListWidget:applyFilter()
                 match = has_cloze
             elseif is_bm then
                 match = false
+            elseif presence == "toc" then
+                match = true -- the Contents page shows the book's toc, not a filter of the notes
             elseif presence then
                 -- one of the style tabs ("underscore", "lighten", "invert", "strikeout"); a tab
                 -- name from an older version ("only", "exclude") matches nothing and is ignored
@@ -602,7 +662,7 @@ end
 function NotesListWidget:tabKey()
     local presence = self.active_filter and self.active_filter.notes_presence
     local totals = self.tab_totals
-    if presence == "bookmarks" or presence == "custom" then return presence end
+    if presence == "bookmarks" or presence == "custom" or presence == "toc" then return presence end
     if presence and totals and totals[presence] then return presence end
     return "all"
 end
@@ -781,10 +841,13 @@ function NotesListWidget.ScrollStrip:init()
     -- The strip is drawn inside the list (that is where the parent puts it), but gestures arrive
     -- in screen coordinates: its touch area has to be moved by the window's own offset, or taps on
     -- it do nothing whenever the list is a window somewhere other than the top left corner.
+    -- top_of_list: where the strip really starts, measured from the list's top edge - the
+    -- annotation list and the Contents tab draw it at different heights, so it is passed in
+    -- rather than guessed from strip_y.
     local ox, oy = self.win_x or 0, self.win_y or 0
     local border = self.border or 0
     local ax = ox + border + self.strip_x
-    local ay = oy + border + self.strip_y
+    local ay = oy + border + (self.top_of_list or self.strip_y)
     self.dimen = Geom:new{ x = ax, y = ay, w = self.strip_w, h = self.strip_h }
     self.ges_events = { TapStrip = { GestureRange:new{ ges = "tap",
         range = Geom:new{ x = ax, y = ay, w = self.strip_w + SB_MARGIN_RIGHT, h = self.strip_h } } } }
@@ -793,23 +856,39 @@ function NotesListWidget.ScrollStrip:getSize() return Geom:new{ w = self.strip_w
 function NotesListWidget.ScrollStrip:pageY(p) -- top of the thumb when page p is shown
     return math.floor((p - 1) / (self.total - 1) * self.travel + 0.5)
 end
+-- The page the strip stands for, and how to move. The annotation list keeps its page on itself
+-- (current_page / total_pages, onGotoNextPage...); the Contents tab's pages belong to
+-- Core.Page.paged instead, so it passes cur_fn / go_fn.
+function NotesListWidget.ScrollStrip:pageNow()
+    if self.cur_fn then return self.cur_fn() end
+    return self.list.current_page
+end
+function NotesListWidget.ScrollStrip:pageTotal()
+    if self.total_fn then return self.total_fn() end
+    return self.list.total_pages
+end
+function NotesListWidget.ScrollStrip:goPage(p)
+    if self.go_fn then return self.go_fn(p) end
+    local list = self.list
+    if list.current_page == p then return end
+    list.current_page = p
+    list:updatePage()
+end
 function NotesListWidget.ScrollStrip:onTapStrip(_, ges)
     if not ges or not ges.pos then return end
     local list, btn_h, track_y, track_h = self.list, self.btn_h, self.track_y, self.track_h
     -- dimen.y is where the strip really starts on the screen (window offset + border included),
     -- which is what the tap's absolute y has to be measured from
     local y = ges.pos.y - (self.dimen and self.dimen.y or self.strip_y)
+    local total, cur = self:pageTotal(), self:pageNow()
     if self.has_chevrons and y < btn_h then
-        if self.up_enabled then list:onGotoPrevPage() end
+        if self.up_enabled and cur > 1 then self:goPage(cur - 1) end
     elseif self.has_chevrons and y >= self.strip_h - btn_h then
-        if self.dn_enabled then list:onGotoNextPage() end
+        if self.dn_enabled and cur < total then self:goPage(cur + 1) end
     elseif y >= track_y and y < track_y + track_h then
         local rel = (y - track_y) / track_h
-        local page = math.max(1, math.min(self.total, math.ceil(rel * self.total)))
-        if page ~= list.current_page then
-            list.current_page = page
-            list:updatePage()
-        end
+        local page = math.max(1, math.min(total, math.ceil(rel * total)))
+        self:goPage(page)
     end
     return true
 end
@@ -835,7 +914,7 @@ function NotesListWidget.ScrollStrip:paintTo(bb, x, y)
         end
     end
     if room then
-        local thumb_y = ty + self:pageY(self.list.current_page)
+        local thumb_y = ty + self:pageY(self:pageNow())
         local radius = math.floor(SB_THUMB_WIDTH / 2)
         bb:paintRoundedRect(thumb_x, thumb_y, SB_THUMB_WIDTH, thumb_h, BlitBuffer.COLOR_WHITE, radius)
         -- Size.border.default = 1px at 160dpi, scaled up on denser screens like the thumb itself
@@ -845,53 +924,78 @@ function NotesListWidget.ScrollStrip:paintTo(bb, x, y)
     self.page_label:paintTo(bb, track_x - math.floor(lw / 2), ty + track_h + Screen:scaleBySize(6))
     if self.dn_icon then self.dn_icon:paintTo(bb, icon_x, y + self.strip_h - icon_size) end
 end
+-- The scrollbar strip: the annotation list's own (driven by its current_page / total_pages) and
+-- the Contents tab's (driven by Core.Page.paged's page numbers) are both built here, so there is
+-- one scrollbar in the plugin and not two that drift apart.
+--   cur, total : the page shown and how many there are
+--   go(p)      : show page p
+--   top_in_list: where the strip starts, measured from the list's top edge (the touch area needs
+--                it, and it is not the same on the annotations and on the Contents tab)
+--   x_in_list  : where it starts horizontally, measured from the list's left edge
+--   marks      : pages that get a tick on the track
+function NotesListWidget:createPagedScrollbar(cur, total, go, top_in_list, x_in_list, marks)
+    local style = getPaginationStyle()
+    if not isScrollbarStyle(style) then return nil end
+    if (total or 1) <= 1 then return nil end
+    local has_chevrons = (style == "scrollbar_chevrons")
+    local strip_w = SB_STRIP_WIDTH
+    local strip_x = x_in_list or self.sb_x or 0
+    local strip_y = SB_MARGIN_V_TOP
+    -- top_in_list is where the strip begins (from the list's top edge), so its height runs from
+    -- there to the bottom of the list, not from the list's top
+    local strip_h = (self.inner_h or self.height) - (top_in_list or 0) - SB_MARGIN_V_BOTTOM
+    local btn_h = has_chevrons and strip_w or 0 -- square arrow buttons, as before
+    local page_label = TextWidget:new{
+        text = string.format("%d/%d", cur, total),
+        face = Font:getFace("cfont", 12), bold = true, fgcolor = COLORS.muted,
+        max_width = strip_w + SB_MARGIN_RIGHT,
+    }
+    local label_h = page_label:getSize().h + Screen:scaleBySize(6)
+    local track_y = btn_h                         -- relative to the strip's top
+    local track_h = strip_h - btn_h * 2 - label_h
+    local thumb_h = math.max(Screen:scaleBySize(16), math.floor(track_h / total))
+    local travel = track_h - thumb_h
+    local up_enabled = cur > 1
+    local dn_enabled = cur < total
+    local icon_size = Screen:scaleBySize(32)
+    local up_icon, dn_icon
+    if has_chevrons then
+        up_icon = IconWidget:new{ icon = "chevron.up", width = icon_size, height = icon_size, dim = not up_enabled }
+        dn_icon = IconWidget:new{ icon = "chevron.up", rotation_angle = 180, width = icon_size, height = icon_size, dim = not dn_enabled }
+    end
+    return NotesListWidget.ScrollStrip:new{ list = self, strip_x = strip_x, strip_y = strip_y,
+        strip_w = strip_w, strip_h = strip_h, btn_h = btn_h, has_chevrons = has_chevrons, up_enabled = up_enabled,
+        dn_enabled = dn_enabled, track_y = track_y, track_h = track_h, total = total, thumb_h = thumb_h,
+        travel = travel, icon_size = icon_size, up_icon = up_icon, dn_icon = dn_icon,
+        marks = marks or {}, page_label = page_label,
+        -- where it really sits, for the touch area (see ScrollStrip:init)
+        top_of_list = top_in_list,
+        -- whose page numbers these are
+        cur_fn = function() return cur end,
+        total_fn = function() return total end,
+        go_fn = go,
+        -- the window's place on the screen, so its touch area is where it is drawn
+        win_x = self.win_x or 0, win_y = self.win_y or 0, border = self.inset or 0 }
+end
 function NotesListWidget:createFooter()
     local style = getPaginationStyle()
-
     if isScrollbarStyle(style) then
         -- Slim scrollbar in a strip on the right: outline thumb, page number underneath,
         -- marks where books start; "Scrollbar + Buttons" adds up/down arrows at the ends.
+        -- Built by createPagedScrollbar, so the annotation list and the Contents tab have one
+        -- scrollbar between them; here it is driven by the list's own page numbers.
         if self.total_pages <= 1 then return VerticalGroup:new{} end
-        local self_ref = self
-        local has_chevrons = (style == "scrollbar_chevrons")
-        local strip_w = SB_STRIP_WIDTH
-        local strip_x = self.sb_x
-        local strip_y = self.title_height + SB_MARGIN_V_TOP
-        local strip_h = (self.inner_h or self.height) - strip_y - SB_MARGIN_V_BOTTOM
-        local btn_h = has_chevrons and strip_w or 0 -- square arrow buttons, as before
-        local page_label = TextWidget:new{
-            text = string.format("%d/%d", self.current_page, self.total_pages),
-            face = Font:getFace("cfont", 12), bold = true,
-            fgcolor = COLORS.muted,
-            max_width = strip_w + SB_MARGIN_RIGHT,
-        }
-        local label_h = page_label:getSize().h + Screen:scaleBySize(6)
-        local track_y = btn_h                         -- relative to strip_y
-        local track_h = strip_h - btn_h * 2 - label_h
-        local total = self.total_pages
-        local thumb_h = math.max(Screen:scaleBySize(16), math.floor(track_h / total))
-        local travel = track_h - thumb_h
-        local up_enabled = self.current_page > 1
-        local dn_enabled = self.current_page < total
-        local icon_size = Screen:scaleBySize(32)
-        local up_icon, dn_icon
-        if has_chevrons then
-            up_icon = IconWidget:new{ icon = "chevron.up", width = icon_size, height = icon_size, dim = not up_enabled }
-            dn_icon = IconWidget:new{ icon = "chevron.up", rotation_angle = 180, width = icon_size, height = icon_size, dim = not dn_enabled }
-        end
         local marks = {}
         if getScrollbarBookMarks() then
             for p in pairs(self.book_start_pages or {}) do table.insert(marks, p) end
         end
-        local strip = NotesListWidget.ScrollStrip:new{ list = self_ref, strip_x = strip_x, strip_y = strip_y,
-            strip_w = strip_w, strip_h = strip_h, btn_h = btn_h, has_chevrons = has_chevrons, up_enabled = up_enabled,
-            dn_enabled = dn_enabled, track_y = track_y, track_h = track_h, total = total, thumb_h = thumb_h,
-            travel = travel, icon_size = icon_size, up_icon = up_icon, dn_icon = dn_icon, marks = marks, page_label = page_label,
-            -- the window's place on the screen, so its touch area is where it is drawn
-            win_x = self.win_x or 0, win_y = self.win_y or 0, border = self.inset or 0 }
+        local strip = self:createPagedScrollbar(self.current_page, self.total_pages,
+            function(p) if p ~= self.current_page then self.current_page = p; self:updatePage() end end,
+            self.title_height + SB_MARGIN_V_TOP, self.sb_x, marks)
+        if not strip then return VerticalGroup:new{} end
         return VerticalGroup:new{
-            VerticalSpan:new{ width = strip_y },
-            HorizontalGroup:new{ HorizontalSpan:new{ width = strip_x }, strip },
+            VerticalSpan:new{ width = self.title_height + SB_MARGIN_V_TOP },
+            HorizontalGroup:new{ HorizontalSpan:new{ width = self.sb_x }, strip },
         }
     else
         -- Bottom bar as in the mockup: thin line on top, "‹ Prev" left, "1 / 4" centred,
@@ -1345,9 +1449,16 @@ function NotesListWidget:buildHeader()
     local underline_h = Screen:scaleBySize(2)
     local row_h = TABS_HEIGHT - line_h
     local tabs = HorizontalGroup:new{ align = "top", HorizontalSpan:new{ width = h_pad } }
-    local tab_list = {
-        { key = nil,           label = _("All"),        n = counts.all },
-    }
+    local tab_list = {}
+    -- "Contents" first, before All: it is about the book, not about the annotations. There is only
+    -- one while a book is open (KOReader builds it from the document), so it is offered only then;
+    -- it takes the list over instead of filtering it (see updatePage / updateTocPage). The list
+    -- still opens on All unless the reader had chosen another tab.
+    local toc_items = Core.getOpenBookToc()
+    if (toc_items and #toc_items > 0) or presence == "toc" then
+        table.insert(tab_list, { key = "toc", label = _("Table of contents"), n = toc_items and #toc_items or 0 })
+    end
+    table.insert(tab_list, { key = nil, label = _("All"), n = counts.all })
     -- the style tabs, in a fixed order, each only when it has something to show
     for _i, st in ipairs(STYLE_TABS) do
         local n = counts[st[1]] or 0
@@ -1362,6 +1473,10 @@ function NotesListWidget:buildHeader()
     if (counts.bookmarks or 0) > 0 or presence == "bookmarks" then
         table.insert(tab_list, { key = "bookmarks", label = _("Bookmarks"), n = counts.bookmarks or 0 })
     end
+    -- "Contents": the book's table of contents. There is only one while a book is open (KOReader
+    -- builds it from the document), so the tab is offered only then; it is not a filter, it takes
+    -- the list over (see updatePage / updateTocPage).
+    -- (added at the top of tab_list, see above)
     -- The sort button is always there (at least its arrow), so the tabs must leave room for it:
     -- arrow + its padding on both sides.
     local arrow_size = Screen:scaleBySize(14)
@@ -1491,6 +1606,10 @@ function NotesListWidget:setNotesPresence(key)
     if self.active_filter.notes_presence == key then return end
     self.active_filter.notes_presence = key
     self.current_page = 1
+    self.page_idx = 1 -- a paged page (the Contents tab) starts at its first page
+    self._toc_seeded = nil -- entering the Contents tab: open the way to the current chapter again
+    self._toc_focused = nil -- and show the page holding it
+    self._toc_expanded = nil -- and read the remembered folds afresh
     self:refresh()
 end
 
@@ -1531,8 +1650,215 @@ function NotesListWidget:showSearchDialog(on_done)
     dialog:onShowKeyboard()
 end
 
+-- The Contents tab: the open book's table of contents (see Core.getOpenBookToc). A row with
+-- children shows an arrow: tapping the arrow folds / unfolds it, tapping the title goes to that
+-- chapter and closes the list (the reader is under it). Which rows are folded is remembered per
+-- book and per list, in doc_settings like SideToc does, so it survives reopening the list.
+function NotesListWidget:updateTocPage()
+    local header = self:buildHeader()
+    local inset = self.inset or 0
+    -- With the scrollbar style the strip takes a column on the right, so the chapter rows are laid
+    -- out for what is left, exactly like the annotations (noteitem's scrollInset does the same).
+    local sb_reserved = isScrollbarStyle() and (SB_STRIP_WIDTH + SB_MARGIN_RIGHT) or 0
+    local inner_w = (self.inner_w or self.width) - sb_reserved
+    -- The pages are measured against everything between the header and the window's bottom edge:
+    -- Core.Page.paged puts the page bar there itself (split_bar), so its height is not taken off
+    -- here (that would leave a bar's worth of empty space under the rows).
+    local list_height = (self.inner_h or self.height) - self.title_height
+
+    local raw, ui = Core.getOpenBookToc()
+    raw = raw or {}
+    Core.tocIndex(raw)
+    if ui and ui.doc_settings then self._toc_settings = ui.doc_settings end
+    -- Entering the Contents tab resets the folding: everything folded, only the way down to the
+    -- chapter being read open. Done once per visit (setNotesPresence clears the flag), so folding
+    -- while the tab is showing stays as the reader left it.
+    local current = Core.currentTocIndex(ui)
+    if not self._toc_seeded then
+        self._toc_seeded = true
+        self._toc_expanded = {}
+        for _i, idx in ipairs(Core.tocOpenPath(raw, current)) do
+            local item = raw[idx]
+            if item and item.has_children then self._toc_expanded[Core.tocKey(item, idx)] = true end
+        end
+        -- the reset is what the tab shows from now on, so it is what is remembered for the book
+        if self._toc_settings then
+            pcall(self._toc_settings.saveSetting, self._toc_settings,
+                "annotationsviewer_toc_expanded", self._toc_expanded)
+        end
+    end
+    local expanded = self._toc_expanded or {}
+    local visible = Core.visibleTocItems(raw, expanded)
+
+    local body = VerticalGroup:new{ align = "left" }
+    local face = Font:getFace("cfont", 15 + getSettingsFontShift())
+    local num_face = Font:getFace("cfont", 12 + getSettingsFontShift())
+    local arrow_face = Font:getFace("cfont", 12 + getSettingsFontShift())
+    local side = getHMargin()
+    local indent_per_level = Screen:scaleBySize(18)
+    local arrow_w = Screen:scaleBySize(26)
+    for _i, item in ipairs(visible) do
+        local depth = math.max(0, (tonumber(item.depth) or 1) - 1)
+        local title = item.title or ""
+        if title == "" then title = _("(untitled)") end
+        local key = Core.tocKey(item, item.index)
+        -- opened? the same `expanded` the visibility was worked out with (the reader's own choice,
+        -- then the automatic way down to the current chapter, then the default)
+        local is_open = expanded[key] == true
+        local is_current = current ~= nil and item.index == current
+        local left = side + depth * indent_per_level
+        local row_w = inner_w - left - side
+        local title_w = row_w - arrow_w - Screen:scaleBySize(44)
+        -- the chapter being read stands out
+        local tw = TextWidget:new{ text = title, face = face, bold = is_current,
+            max_width = math.max(Screen:scaleBySize(40), title_w), fgcolor = COLORS.ink }
+        local h = math.max(tw:getSize().h, Screen:scaleBySize(20)) + Screen:scaleBySize(16)
+        local d = Geom:new{ w = row_w, h = h }
+        -- the arrow, only when the item has children; it takes its own tap and does not go anywhere
+        local arrow
+        if item.has_children then
+            local mark = TextWidget:new{ text = is_open and "\u{25BC}" or "\u{25B6}", face = arrow_face, fgcolor = COLORS.muted }
+            arrow = TapBox:new{
+                CenterContainer:new{ dimen = Geom:new{ w = arrow_w, h = h }, mark },
+                callback = function() self:toggleTocNode(key, is_open) end,
+            }
+        end
+        local right = HorizontalGroup:new{ align = "center" }
+        if item.page then
+            table.insert(right, TextWidget:new{ text = tostring(item.page), face = num_face, fgcolor = COLORS.muted })
+            table.insert(right, HorizontalSpan:new{ width = Screen:scaleBySize(6) })
+        end
+        local mid_w = row_w - arrow_w
+        local mid = OverlapGroup:new{ dimen = Geom:new{ w = mid_w, h = h }, allow_mirroring = false,
+            LeftContainer:new{ dimen = Geom:new{ w = mid_w - right:getSize().w, h = h }, tw },
+            right:getSize().w > 0 and RightContainer:new{ dimen = Geom:new{ w = mid_w, h = h }, right } or nil }
+        table.insert(body, HorizontalGroup:new{ align = "center",
+            HorizontalSpan:new{ width = left },
+            -- no arrow for an item without children: a HorizontalSpan keeps the place, where an
+            -- empty CenterContainer would have nothing to paint and would crash on it
+            arrow or HorizontalSpan:new{ width = arrow_w },
+            TapBox:new{ mid, callback = function() self:gotoTocItem(item) end } })
+        table.insert(body, HorizontalGroup:new{ HorizontalSpan:new{ width = side },
+            LineWidget:new{ dimen = Geom:new{ w = inner_w - side * 2, h = Size.line.thin },
+                background = COLORS.line_light } })
+    end
+    if #visible == 0 then
+        body = NotesListWidget.States.noMatch(self, inner_w, list_height)
+    end
+
+    -- paged like the other plugin pages: a long table of contents gets its own pages, with the
+    -- page bar below and the swipes the "Swipe to turn pages" setting allows.
+    -- When the tab is entered, the page holding the chapter being read is shown (focus_row).
+    local focus_row
+    if current then
+        for i, item in ipairs(visible) do
+            if item.index == current then focus_row = i + 1 break end -- +1: the fixed spacer
+        end
+    end
+    local body_widget = Core.Page.paged(self, inner_w, list_height, {
+        VerticalSpan:new{ width = 0 }, body,
+    }, { fixed = 1,
+        focus_row = focus_row,
+        -- only when the tab has just been entered, not on every redraw of it
+        focus_if = function() return not self._toc_focused end,
+        -- the page bar redraws this page; folding a row changes the pages, and updateTocPage
+        -- works them out again from scratch
+        on_page = function() self:updateTocPage() end })
+    self._toc_focused = true
+
+    -- The rows and their paging, and the page control (a bar at the bottom, or the scrollbar strip
+    -- on the right) as its own piece at the bottom - the same shape the annotations use, so the
+    -- bar hugs the window's bottom edge instead of leaving the space below it empty.
+    local body_widget, page_bar = Core.Page.paged(self, inner_w, list_height, {
+        VerticalSpan:new{ width = 0 }, body,
+    }, { fixed = 1,
+        focus_row = focus_row,
+        -- only when the tab has just been entered, not on every redraw of it
+        focus_if = function() return not self._toc_focused end,
+        -- the page bar redraws this page; folding a row changes the pages, and updateTocPage
+        -- works them out again from scratch
+        on_page = function() self:updateTocPage() end,
+        -- hand the bar back instead of putting it under the rows
+        split_bar = true,
+        -- a scrollbar strip beside the rows, when the "Page controls" setting asks for one
+        strip_bar = true,
+        -- where the scrollbar starts in the list (its rows begin below the header)
+        strip_top = self.title_height })
+    self._toc_focused = true
+
+    local content = OverlapGroup:new{
+        allow_mirroring = false,
+        dimen = Geom:new{ w = inner_w, h = self.inner_h or self.height },
+        VerticalGroup:new{ align = "left", header,
+            TopContainer:new{ dimen = Geom:new{ w = inner_w, h = list_height }, body_widget } },
+    }
+    if page_bar then
+        -- at the bottom of the rows area, the way the annotations' footer is (an OverlapGroup
+        -- draws its children at its own top left unless they say where to go)
+        local bar_h = page_bar:getSize().h
+        page_bar.overlap_offset = { 0, self.title_height + list_height - bar_h }
+        table.insert(content, page_bar)
+    end
+    local list_frame = FrameContainer:new{
+        width = self.width, height = self.height, padding = 0, margin = 0, bordersize = inset,
+        background = BlitBuffer.COLOR_WHITE, content,
+    }
+    if self.windowed then
+        local placed = OverlapGroup:new{ dimen = Geom:new{ w = self.screen_w, h = self.screen_h }, allow_mirroring = false, list_frame }
+        list_frame.overlap_offset = { self.win_x or 0, self.win_y or 0 }
+        self[1] = placed
+    else
+        self[1] = list_frame
+    end
+    -- No annotation rows, but the taps still belong to the list: the title bar's buttons, the
+    -- scrollbar column, and the tap outside a window that closes it. Registered here too, because
+    -- updatePage hands over to this page before it sets any gestures up.
+    self.tap_rows = {}
+    local ox, oy = self.win_x or 0, self.win_y or 0
+    self:setupRowGestures(ox, oy, self.width, self.height - self.title_height - self.footer_height)
+    self:setupSwipeGestures(Geom:new{ x = 0, y = 0, w = self.screen_w, h = self.screen_h })
+    self.toc_view = true -- tells onSwipeWest/... that the contents pages are what moves
+    UIManager:setDirty(self, "ui")
+end
+
+-- Fold / unfold one row of the contents and redraw. The reader's choice is remembered as true
+-- (open) or false (folded), which is what lets the next drawing tell it from "not touched yet":
+-- those start folded, except the way down to the chapter being read.
+function NotesListWidget:toggleTocNode(key, is_open_now)
+    if not key then return end
+    self._toc_expanded = self._toc_expanded or {}
+    self._toc_expanded[key] = not is_open_now
+    if self._toc_settings then
+        pcall(self._toc_settings.saveSetting, self._toc_settings, "annotationsviewer_toc_expanded", self._toc_expanded)
+    end
+    -- Folding changes how many pages there are, but the page being read is kept (only pulled back
+    -- inside the new range): jumping to the first page would lose the reader's place.
+    self:updateTocPage()
+end
+
+-- Goes to a chapter of the open book and closes the list: the reader is under it, at that place.
+function NotesListWidget:gotoTocItem(item)
+    if not item then return end
+    local ok, ReaderUI = pcall(require, "apps/reader/readerui")
+    local ui = ok and ReaderUI and ReaderUI.instance
+    self:onClose()
+    if not ui then return end
+    -- remembered, so the reader's Back comes back here, like SideToc does
+    if ui.link and ui.link.addCurrentLocationToStack then pcall(ui.link.addCurrentLocationToStack, ui.link) end
+    if item.xpointer then
+        ui:handleEvent(Event:new("GotoXPointer", item.xpointer, item.xpointer))
+        return
+    end
+    local page = tonumber(item.page)
+    if page and page > 0 then ui:handleEvent(Event:new("GotoPage", page)) end
+end
+
 function NotesListWidget:updatePage()
     self:computeLayout()
+    -- The Contents tab takes the list over: it shows the open book's table of contents instead of
+    -- annotations (and exists only while a book is open, see buildHeader).
+    if self:tabKey() == "toc" then return self:updateTocPage() end
+    self.toc_view = nil -- the annotations' own paging again (see onSwipeWest / turnPagedPage)
     local pag_style = getPaginationStyle()
     local header = self:buildHeader()
 
@@ -1668,22 +1994,7 @@ function NotesListWidget:updatePage()
         end
     end
 
-    -- The window's place on the screen has to be known before anything that registers a touch
-    -- area is built (the scrollbar strip does): working it out from the sizes here, not later.
-    if self.windowed then
-        local mode = self.window_mode
-        if mode == "left" then
-            self.win_x = 0
-        elseif mode == "right" then
-            self.win_x = self.screen_w - self.width
-        else -- "center": 80% of both ways, in the middle
-            self.win_x = math.floor((self.screen_w - self.width) / 2)
-        end
-        self.win_y = math.floor((self.screen_h - self.height) / 2)
-    else
-        self.win_x, self.win_y = 0, 0
-    end
-
+    -- win_x / win_y (where the window is on the screen) are worked out by computeLayout.
     local footer = self:createFooter()
     self.tap_rows = tap_rows
     self.tap_rows_origin_y = self.title_height
@@ -1716,8 +2027,6 @@ function NotesListWidget:updatePage()
         content,
     }
     if self.windowed then
-        -- placed by hand from its known size (win_x / win_y were worked out before the footer was
-        -- built, so the scrollbar's touch area already uses them)
         local screen_dimen = Geom:new{ w = self.screen_w, h = self.screen_h }
         local placed = OverlapGroup:new{
             dimen = screen_dimen, allow_mirroring = false,
@@ -1726,7 +2035,6 @@ function NotesListWidget:updatePage()
         list_frame.overlap_offset = { self.win_x, self.win_y }
         self[1] = placed
     else
-        self.win_x, self.win_y = 0, 0
         self[1] = list_frame
     end
 
@@ -1739,14 +2047,31 @@ function NotesListWidget:updatePage()
     if isScrollbarStyle(pag_style) and self.sb_x and not self.no_scrollbar then
         tap_width = self.sb_x
     end
+    self:setupRowGestures(ox, oy, tap_width, tap_height)
+    -- Narrow swipe range so the scrollbar column isn't claimed by page-turn swipes
+    local swipe_range = Geom:new{ x = ox, y = oy, w = tap_width, h = self.height }
+    self:setupSwipeGestures(swipe_range)
+
+    UIManager:setDirty(self, "ui")
+end
+-- Tap / Hold on the annotation rows, and the tap outside a window that closes it. Kept together
+-- (and called by the Contents tab too) because updatePage hands over to that page before reaching
+-- the gestures it sets up: without this, an open on the Contents tab answered no taps at all.
+function NotesListWidget:setupRowGestures(ox, oy, tap_width, tap_height)
+    self.ges_events = self.ges_events or {}
     self.ges_events.Tap = { GestureRange:new{ ges = "tap", range = Geom:new{ x = ox, y = oy + self.title_height, w = tap_width, h = tap_height } } }
     -- A hold is always taken (both what it does and what the tap does are settings, so the list has
     -- to handle it whichever way round they are).
     self.ges_events.Hold = { GestureRange:new{ ges = "hold", range = Geom:new{ x = ox, y = oy + self.title_height, w = tap_width, h = tap_height } } }
-    -- Narrow swipe range so the scrollbar column isn't claimed by page-turn swipes
-    local swipe_range = Geom:new{ x = ox, y = oy, w = tap_width, h = self.height }
-    -- A swipe does one thing, and each of the two settings only takes directions the other one
-    -- leaves free (Core.swipesClash keeps them apart), so a direction never runs both.
+    -- A window closes on a tap outside it; on the full page there is no outside.
+    self.ges_events.TapOutside = self.windowed and { GestureRange:new{ ges = "tap",
+        range = Geom:new{ x = 0, y = 0, w = self.screen_w, h = self.screen_h } } } or nil
+end
+-- The four swipe directions, for turning pages and for stepping through the tabs. A swipe does one
+-- thing, and each of the two settings only takes directions the other one leaves free
+-- (Core.swipesClash keeps them apart), so a direction never runs both.
+function NotesListWidget:setupSwipeGestures(swipe_range)
+    self.ges_events = self.ges_events or {}
     local swipe_setting = getSwipeSetting()
     local horiz = swipe_setting == "horizontal" or swipe_setting == "both"
     local vert = swipe_setting == "vertical" or swipe_setting == "both"
@@ -1762,11 +2087,6 @@ function NotesListWidget:updatePage()
     self.ges_events.TabSwipeEast  = tab_horiz and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "east" } } or nil
     self.ges_events.TabSwipeNorth = tab_vert and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "north" } } or nil
     self.ges_events.TabSwipeSouth = tab_vert and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "south" } } or nil
-    -- A window closes on a tap outside it; on the full page there is no outside.
-    self.ges_events.TapOutside = self.windowed and { GestureRange:new{ ges = "tap",
-        range = Geom:new{ x = 0, y = 0, w = self.screen_w, h = self.screen_h } } } or nil
-
-    UIManager:setDirty(self, "ui")
 end
 function NotesListWidget:showMainMenu()
     NotesListWidget.States.menu(self)
@@ -2862,6 +3182,12 @@ function NotesListWidget:refresh()
     self.current_page = math.max(1, math.min(prev_page, self.total_pages or 1))
     self:updatePage()
 end
+-- Redraw what is on screen as it is. Core.Page.paged calls this when its page bar turns a page
+-- (the Contents tab is paged that way); the annotations have their own paging, so for them this
+-- only redraws the current page.
+function NotesListWidget:rebuild()
+    self:updatePage()
+end
 function NotesListWidget:onGotoNextPage()
     if self.current_page < self.total_pages then
         self.current_page = self.current_page + 1
@@ -2880,18 +3206,45 @@ function NotesListWidget:onGotoPrevPage()
     self:updatePage()
     return true
 end
-function NotesListWidget:onSwipeWest()  return self:onGotoNextPage() end
-function NotesListWidget:onSwipeNorth() return self:onGotoNextPage() end
-function NotesListWidget:onSwipeEast()  return self:onGotoPrevPage() end
-function NotesListWidget:onSwipeSouth() return self:onGotoPrevPage() end
+-- The page-turn swipes: on the annotations they turn the list's own pages, on the Contents tab
+-- they turn the pages Core.Page.paged made for the chapter list.
+function NotesListWidget:turnPagedPage(step)
+    local count = self.paged_count or 1
+    local cur = math.max(1, math.min(self.page_idx or 1, count))
+    local nxt = cur + step
+    if nxt < 1 or nxt > count then return true end -- first / last page: nothing to do
+    self.page_idx = nxt
+    self:updateTocPage()
+    return true
+end
+function NotesListWidget:onSwipeWest()
+    if self.toc_view then return self:turnPagedPage(1) end
+    return self:onGotoNextPage()
+end
+function NotesListWidget:onSwipeNorth()
+    if self.toc_view then return self:turnPagedPage(1) end
+    return self:onGotoNextPage()
+end
+function NotesListWidget:onSwipeEast()
+    if self.toc_view then return self:turnPagedPage(-1) end
+    return self:onGotoPrevPage()
+end
+function NotesListWidget:onSwipeSouth()
+    if self.toc_view then return self:turnPagedPage(-1) end
+    return self:onGotoPrevPage()
+end
 -- The tabs a swipe can step through, in the order they are drawn: only the ones that are on screen
--- take part, or a step would land on an empty, hidden tab. "all" stands for the All tab, which is
--- always there (its notes_presence is nil). It is a string here because a nil in the array would
--- end it and the list would look empty.
+-- take part, or a step would land on an empty, hidden tab. "toc" is the Contents tab (first in the
+-- row), "all" the All tab (notes_presence nil); both are strings here because a nil in the array
+-- would end it and the list would look empty.
 function NotesListWidget:tabKeys()
     local counts = self.tab_counts or {}
     local presence = self.active_filter and self.active_filter.notes_presence or "all"
-    local keys = { "all" }
+    local keys = {}
+    -- the Contents tab takes part only while it is on screen: it exists only with a book open
+    local toc_items = Core.getOpenBookToc()
+    if (toc_items and #toc_items > 0) or presence == "toc" then table.insert(keys, "toc") end
+    table.insert(keys, "all")
     for _i, st in ipairs(STYLE_TABS) do
         if (counts[st[1]] or 0) > 0 or presence == st[1] then table.insert(keys, st[1]) end
     end
@@ -2935,14 +3288,28 @@ function NotesListWidget.trackWindow(w)
     w._av_tracked = true
     local on_show, on_close = w.onShow, w.onCloseWidget
     w.onShow = function(self, ...)
-        NotesListWidget._window_n = NotesListWidget._window_n + 1
-        NotesListWidget._windows[self] = NotesListWidget._window_n
+        -- one number per window: the order it was first shown in (a rebuild that shows it again
+        -- keeps the number, or it would look "newer" than the dialogs opened from it)
+        if not NotesListWidget._windows[self] then
+            NotesListWidget._window_n = NotesListWidget._window_n + 1
+            NotesListWidget._windows[self] = NotesListWidget._window_n
+        end
         if on_show then return on_show(self, ...) end
     end
     w.onCloseWidget = function(self, ...)
         NotesListWidget._windows[self] = nil
         if on_close then return on_close(self, ...) end
     end
+end
+-- Is a plugin window shown above `w`? A tap outside `w` belongs to that one then (the sheet under
+-- a Details / Edit note dialog must not close itself while the dialog is open).
+function NotesListWidget.windowAbove(w)
+    local n = NotesListWidget._windows[w]
+    if not n then return false end
+    for other, m in pairs(NotesListWidget._windows) do
+        if other ~= w and m > n then return true end
+    end
+    return false
 end
 -- Closes every window of the plugin, the newest first, then the list.
 function NotesListWidget.closeAll(from)
@@ -3083,11 +3450,13 @@ end
 -- the gestures it doesn't use on to the KOReader gestures plugin, as the list does.
 function NotesListWidget.showDialog(w, ...)
     local IC = require("ui/widget/container/inputcontainer")
-    if type(w) == "table" and not w.toast and w.onGesture == IC.onGesture then
+    if type(w) == "table" and not w.toast then
         NotesListWidget.trackWindow(w)
-        w.onGesture = function(self, ev)
-            if IC.onGesture(self, ev) then return true end
-            return _forwardGestureToPlugin(ev, self)
+        if w.onGesture == IC.onGesture then
+            w.onGesture = function(self, ev)
+                if IC.onGesture(self, ev) then return true end
+                return _forwardGestureToPlugin(ev, self)
+            end
         end
     end
     return UIManager:show(w, ...)
@@ -3585,7 +3954,7 @@ end
         function() self:onDone() end, W)
 
     local avail = H - top:getSize().h - footer:getSize().h
-    local body = Core.Page.paged(self, W, avail, rows, { left = P })
+    local body = Core.Page.paged(self, W, avail, rows, { left = P, any_direction = true })
     local frame = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0, background = BlitBuffer.COLOR_WHITE,
         OverlapGroup:new{ dimen = Geom:new{ w = W, h = H }, allow_mirroring = false,
             VerticalGroup:new{ align = "left", top, body },
@@ -3707,7 +4076,7 @@ function SortPicker:build()
     local footer = Core.Page.footer(function() self:onClose() end, Core.Page.countText(#(self.list.filtered_notes or {}), self.list),
         function() self:onDone() end, W)
     local avail = H - header:getSize().h - footer:getSize().h
-    local body = Core.Page.paged(self, W, avail, rows, { left = P })
+    local body = Core.Page.paged(self, W, avail, rows, { left = P, any_direction = true })
     local frame = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0, background = BlitBuffer.COLOR_WHITE,
         OverlapGroup:new{ dimen = Geom:new{ w = W, h = H }, allow_mirroring = false,
             VerticalGroup:new{ align = "left", header, body },
@@ -3960,7 +4329,7 @@ function NotesListWidget.SubPage:build()
         Core.Page.exitAll(self); self.list:refresh()
     end, W)
     local avail = H - header:getSize().h
-    local body_widget = Core.Page.paged(self, W, avail, body, { fixed = 4 })
+    local body_widget = Core.Page.paged(self, W, avail, body, { fixed = 4, any_direction = true })
     local frame = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0,
         background = BlitBuffer.COLOR_WHITE,
         VerticalGroup:new{ align = "left", header, body_widget } }
