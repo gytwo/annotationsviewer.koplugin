@@ -177,6 +177,81 @@ function Core.getHideDupTitle() return Core.getSetting("hide_dup_title", true) ~
 
 function Core.getHideDupInfo() return Core.getSetting("hide_dup_info", true) ~= false end
 
+-- The list as a page or as a window: "fullscreen" (the default), "left" / "right" (80% of the
+-- screen wide, beside the edge) or "center" (80% both ways, in the middle). A window is closed with
+-- a tap beside it, so the close button isn't the only way out.
+function Core.getListWindowMode()
+    local v = Core.getSetting("list_window", "fullscreen")
+    if v == "left" or v == "right" or v == "center" then return v end
+    return "fullscreen"
+end
+
+-- The window's share of the screen (80% of the width; the centre window takes 80% of both).
+function Core.LIST_WINDOW_PCT() return 80 end
+
+-- The area the plugin's windows are laid out in: the whole screen, or the list's window when the
+-- list was opened as a window. Every screen the plugin shows (the card, Settings, the pickers)
+-- takes this, so it sits on the list's window instead of on the screen behind it.
+-- list: the list on screen (NotesListWidget), or nil for the full screen.
+function Core.hostArea(list)
+    local sw, sh = Screen:getWidth(), Screen:getHeight()
+    if list and list.windowed and list.width and list.width > 0 then
+        return { x = list.win_x or 0, y = list.win_y or 0, w = list.width,
+            h = list.height or sh, screen_w = sw, screen_h = sh }
+    end
+    return { x = 0, y = 0, w = sw, h = sh, screen_w = sw, screen_h = sh }
+end
+
+-- The list on screen, for the windows that don't keep a reference to it.
+function Core.currentList()
+    local ok, NL = pcall(require, "noteslist")
+    return ok and NL and NL._current or nil
+end
+
+-- Full-screen pages of the plugin are drawn on the list's window but take taps on the whole
+-- screen, so a tap beside the window closes the page (otherwise there is no way out of it but its
+-- own buttons, and nothing seems to happen). Gives the page its dimen and the TapOutside gesture;
+-- the page needs an onTapOutside that calls Core.closeOnTapOutside.
+function Core.takeWholeScreen(w)
+    local Geom = require("ui/geometry")
+    local GestureRange = require("ui/gesturerange")
+    w.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    w.ges_events = w.ges_events or {}
+    w.ges_events.TapOutside = { GestureRange:new{ ges = "tap", range = w.dimen } }
+end
+
+-- Closes a page (via its onClose) when the tap was outside the host area it is drawn on.
+function Core.closeOnTapOutside(w, ges)
+    if not ges or not ges.pos then return true end
+    local hst = w.host
+    if not hst then return w:onClose() end
+    if ges.pos.x >= hst.x and ges.pos.x < hst.x + hst.w
+            and ges.pos.y >= hst.y and ges.pos.y < hst.y + hst.h then
+        return -- inside the page: its own widgets take it
+    end
+    return w:onClose()
+end
+
+-- Wraps a window's content (laid out for `host`) so it is drawn at the host area's place in the
+-- screen. On a full screen the content is returned as it is, unchanged.
+-- The child carries the offset itself (OverlapGroup draws it at its overlap_offset instead of
+-- centring it), so the content lands exactly at (host.x, host.y): no padding arithmetic, and no
+-- half-pixel shift from a container centring it inside a box of a slightly different size.
+function Core.placeInHost(content, host, W, H)
+    if not host or (host.x == 0 and host.y == 0 and host.w == host.screen_w and host.h == host.screen_h) then
+        return content
+    end
+    local OverlapGroup = require("ui/widget/overlapgroup")
+    local Geom = require("ui/geometry")
+    local placed = OverlapGroup:new{
+        dimen = Geom:new{ w = host.screen_w, h = host.screen_h }, allow_mirroring = false,
+        content,
+    }
+    content.overlap_offset = { host.x, host.y }
+    placed.allow_mirroring = false
+    return placed
+end
+
 -- Up/down turns the pages, left/right steps through the tabs: one swipe does one thing.
 function Core.getSwipeSetting() return Core.getSetting("swipe_direction", "vertical") end
 
