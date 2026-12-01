@@ -1100,8 +1100,15 @@ function SS:build()
                 row_w = row_w + chip_w
             end
             if row_w > 0 then table.insert(rows_group, row) end
-            add(padded(TextWidget:new{ text = _("Opens on"), face = face15 }))
-            add(padded(rows_group))
+            -- the same shape every other setting on this page has: title, a little gap, the
+            -- controls, then the separator line
+            add(VerticalGroup:new{ align = "left",
+                padded(VerticalGroup:new{ align = "left",
+                    TextWidget:new{ text = _("Start tab"), face = face15 },
+                    VerticalSpan:new{ width = Screen:scaleBySize(8) },
+                    rows_group },
+                    Screen:scaleBySize(12), Screen:scaleBySize(14)),
+                rowLine() })
         end
         add(segment(_("Tapping an annotation"), { { "goto", _("Goes to the highlight") },
             { "card", _("Opens the card") } }, getTapSetting(),
