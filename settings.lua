@@ -109,12 +109,18 @@ function FilterScreen:init()
     if not self.page_hooks then
         self.page_hooks = true
     end
-    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    -- the area the page is drawn in: the list's window when the list is one, else the full screen
+    self.host = Core.hostArea(self.list)
+    -- drawn on the window, but takes taps on the whole screen, so a tap beside the window closes
+    -- the page instead of doing nothing
+    Core.takeWholeScreen(self)
     self.saved_filter = deepCopy(self.list.active_filter or {})
     self.saved_sorts = Core.SortState.snapshot() -- a saved filter can change the other tab's order too
     if Device:hasKeys() then self.key_events.Close = { { Input.group.Back } } end
     self:build()
 end
+-- A tap outside the page's own area closes it, as Cancel does.
+function FilterScreen:onTapOutside(_, ges) return Core.closeOnTapOutside(self, ges) end
 function FilterScreen:rebuild()
     self:build()
     UIManager:setDirty(self, "ui")
@@ -129,7 +135,9 @@ function FilterScreen:build()
     list.active_filter = list.active_filter or {}
     local af = list.active_filter
     normalizeColorStyle(af)
-    local W, H = Screen:getWidth(), Screen:getHeight()
+    local host = self.host or Core.hostArea(list)
+    self.host = host
+    local W, H = host.w, host.h
     local P = Screen:scaleBySize(24)
     local inner = W - P * 2
     local thin = Size.border.button
@@ -465,20 +473,22 @@ function FilterScreen:build()
                 list.active_filter = { notes_presence = presence }
                 self:changed()
             end },
-    }, true)
+    }, true, nil, W)
     local footer = Core.Page.footer(function() self:onClose() end, Core.Page.countText(#(list.filtered_notes or {}), list),
-        function() self:onDone() end)
+        function() self:onDone() end, W)
 
     -- body scrolls when it doesn't fit (landscape, small screens)
     local avail = H - header:getSize().h - footer:getSize().h
     local body_widget = Core.Page.paged(self, W, avail, body)
-    self[1] = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0,
+    local page_frame = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0,
         background = BlitBuffer.COLOR_WHITE,
         OverlapGroup:new{ dimen = Geom:new{ w = W, h = H }, allow_mirroring = false,
             VerticalGroup:new{ align = "left", header, body_widget },
             BottomContainer:new{ dimen = Geom:new{ w = W, h = H }, footer },
         },
     }
+    -- a window list draws this page at the window's place, not at the screen's
+    self[1] = Core.placeInHost(page_frame, host, W, H)
 end
 function FilterScreen:showTextFilters()
     local ButtonDialog = require("ui/widget/buttondialog")
@@ -533,10 +543,15 @@ function SS:init()
     if not self.page_hooks then
         self.page_hooks = true
     end
-    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.host = Core.hostArea(self.list)
+    -- The page is drawn on the list's window, but it takes taps on the whole screen: a tap beside
+    -- the window hits nothing otherwise, and there is no way out of a window page but its buttons.
+    Core.takeWholeScreen(self)
     if Device:hasKeys() then self.key_events.Close = { { Input.group.Back } } end
     self:build()
 end
+-- A tap outside the page's own area closes it.
+function SS:onTapOutside(_, ges) return Core.closeOnTapOutside(self, ges) end
 function SS:rebuild()
     self:build()
     UIManager:setDirty(self, "ui")
@@ -556,7 +571,9 @@ function SS:onCloseWidget()
     if self.list.settings_screen == self then self.list.settings_screen = nil end
 end
 function SS:build()
-    local W, H = Screen:getWidth(), Screen:getHeight()
+    local host = self.host or Core.hostArea(self.list)
+    self.host = host
+    local W, H = host.w, host.h
     local P = Screen:scaleBySize(24)
     local inner = W - P * 2
     local thin = Size.border.button
@@ -1027,6 +1044,12 @@ function SS:build()
         add(segment(_("Holding an annotation"), { { "card", _("Opens the card") },
             { "goto", _("Goes to the highlight") } }, getHoldSetting(),
             function(v) setSetting("hold_action", v); self:changed() end))
+        -- The list as a window: 80% of the screen wide, on the left, on the right, or centred
+        -- (smaller both ways), so a tap beside it closes it instead of aiming for the close button.
+        add(segment(_("List as a window"), { { "fullscreen", _("Full screen") },
+            { "left", _("80%, left") }, { "right", _("80%, right") },
+            { "center", _("Centred") } }, Core.getListWindowMode(),
+            function(v) setSetting("list_window", v); self:changed() end))
 
         add(sectionBar(_("EXPORT")))
         add(navRow(_("Export"), NotesListWidget.Export.summary(),
@@ -1080,12 +1103,12 @@ function SS:build()
     end
     -- opened from ☰ → Core.Export: a page of its own (only ✕), with Copy / Core.Export at the bottom
     local header = Core.Page.header(self, titles[self.page] or _("Settings"), function() self:onClose() end, right_items,
-        not self.page or self.export_action, function() Core.Page.exitAll(self) end)
+        not self.page or self.export_action, function() Core.Page.exitAll(self) end, W)
     local top_group = VerticalGroup:new{ align = "left", header }
     if self.page == "text" or self.page == "spacing" or self.page == "bookmarks" or self.page == "dates" then
-        table.insert(top_group, Core.Page.preview(self.list, math.floor(H * 0.26), self.page == "spacing", self.page == "bookmarks"))
+        table.insert(top_group, Core.Page.preview(self.list, math.floor(H * 0.26), self.page == "spacing", self.page == "bookmarks", W))
     elseif self.page == "export" then
-        table.insert(top_group, Core.Page.exportPreview(self.list, math.floor(H * 0.26)))
+        table.insert(top_group, Core.Page.exportPreview(self.list, math.floor(H * 0.26), W))
     end
     local footer
     if self.export_action then
@@ -1109,9 +1132,10 @@ function SS:build()
     end
     local avail = H - top_group:getSize().h - (footer and footer:getSize().h or 0)
     local body_widget = Core.Page.paged(self, W, avail, body)
-    self[1] = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0,
+    local page_frame = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0,
         background = BlitBuffer.COLOR_WHITE,
         VerticalGroup:new{ align = "left", top_group, body_widget, footer } }
+    self[1] = Core.placeInHost(page_frame, host, W, H)
 end
 -- SS lives in this `do` scope (it keeps the chunk's local count down), so it is handed out here.
 SettingsScreens.SettingsScreen = SS
