@@ -2363,3 +2363,5 @@ msgstr "无法创建文件。"
 
 msgid "Could not write the file."
 msgstr "无法写入文件。"
+msgid "Start tab"
+msgstr "初始页签"
