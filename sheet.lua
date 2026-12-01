@@ -290,7 +290,8 @@ function AnnotationSheet:build()
     local thin = Size.border.button   -- 1.5px at 160dpi
     local LIGHT = COLORS.line
     local MUTED = COLORS.muted
-    local label_face = Font:getFace("cfont", 11)
+    -- section titles ("YOUR NOTE"): same size as the links beside them, so the card reads evenly
+    local label_face = Font:getFace("cfont", 17)
     local group = VerticalGroup:new{ align = "left" }
     local function sectionLabel(text, right)
         local lbl = TextWidget:new{ text = text, face = label_face, bold = true, fgcolor = MUTED }
@@ -395,18 +396,41 @@ function AnnotationSheet:build()
         do
             local picked = NoteItemWidget.clozePhrases(note)
             local question = NoteItemWidget.noteQuestion(note)
-            local small_face = Font:getFace("cfont", 12)
+            -- the same size as the "YOUR NOTE" title; the words stay regular (they are links, and
+            -- bold underlined would read like a title of its own)
+            local small_face = label_face
             local gap_s = Screen:scaleBySize(6)
             table.insert(group, VerticalSpan:new{ width = gap_s })
-            -- row 1: the label and the links, all on one line
-            local head = HorizontalGroup:new{ align = "center" }
-            table.insert(head, TextWidget:new{ text = _("Custom cover:"), face = small_face, fgcolor = MUTED })
-            local function link(text, cb)
-                table.insert(head, HorizontalSpan:new{ width = Screen:scaleBySize(10) })
-                table.insert(head, TapBox:new{
-                    decoratedText(TextWidget:new{ text = text, face = small_face }, "underline", MUTED),
+            -- row 1: the label and the links after it, in rows that fit `inner`: with the larger
+            -- text a single row would run past the card on a narrow screen
+            local row, row_w = HorizontalGroup:new{ align = "center" }, 0
+            local rows = VerticalGroup:new{ align = "left" }
+            local function addToRow(widget, gap_before)
+                local ww = widget:getSize().w + (gap_before or 0)
+                if row_w > 0 and row_w + ww > inner then
+                    table.insert(rows, row)
+                    row, row_w = HorizontalGroup:new{ align = "center" }, 0
+                    gap_before = 0
+                end
+                if gap_before and gap_before > 0 then
+                    table.insert(row, HorizontalSpan:new{ width = gap_before })
+                end
+                table.insert(row, widget)
+                row_w = row_w + ww
+            end
+            -- same look as the "YOUR NOTE" title: bold, same size
+            addToRow(TextWidget:new{ text = _("Custom cover:"), face = small_face, bold = true, fgcolor = MUTED })
+            local function link_widget(text, cb)
+                return TapBox:new{
+                    FrameContainer:new{ bordersize = 0, padding = 0, margin = 0,
+                        padding_left = Screen:scaleBySize(4), padding_right = Screen:scaleBySize(4),
+                        padding_top = Screen:scaleBySize(8), padding_bottom = Screen:scaleBySize(8),
+                        decoratedText(TextWidget:new{ text = text, face = small_face }, "underline", MUTED) },
                     callback = cb,
-                })
+                }
+            end
+            local function link(text, cb)
+                addToRow(link_widget(text, cb), Screen:scaleBySize(6))
             end
             link(question and _("Change question…") or _("Add a question…"), function()
                 viewer:editQuestion(note, function() self:rebuild() end)
@@ -420,13 +444,14 @@ function AnnotationSheet:build()
                     self:rebuild()
                 end)
             end
-            table.insert(group, head)
+            table.insert(rows, row) -- the last row
+            table.insert(group, rows)
             -- row 2: the question badge, drawn exactly like a picked-word chip (black pill with a
             -- ✕), with a "?" in front of the question
             if question then
                 table.insert(group, VerticalSpan:new{ width = Screen:scaleBySize(4) })
-                local q_face = Font:getFace("cfont", 12)
-                local q_chip_h = Screen:scaleBySize(24)
+                local q_face = Font:getFace("cfont", 14)
+                local q_chip_h = Screen:scaleBySize(32)
                 local q_close_w = TextWidget:new{ text = "✕", face = q_face }:getSize().w
                 local q_mark_w = TextWidget:new{ text = "?", face = q_face, bold = true }:getSize().w
                 local q_text_w = math.min(TextWidget:new{ text = question, face = q_face }:getSize().w,
@@ -453,8 +478,9 @@ function AnnotationSheet:build()
             if picked then
                 table.insert(group, VerticalSpan:new{ width = Screen:scaleBySize(4) })
                 local chip_gap = gap_s
-                local chip_h = Screen:scaleBySize(24)
-                local close_w = TextWidget:new{ text = "✕", face = small_face }:getSize().w
+                local chip_h = Screen:scaleBySize(32)
+                local chip_face = Font:getFace("cfont", 14)
+                local close_w = TextWidget:new{ text = "✕", face = chip_face }:getSize().w
                 local rows = VerticalGroup:new{ align = "left" }
                 local row, row_w = HorizontalGroup:new{ align = "center" }, 0
                 local function newRow()
@@ -463,7 +489,7 @@ function AnnotationSheet:build()
                     row, row_w = HorizontalGroup:new{ align = "center" }, 0
                 end
                 for _i, word in ipairs(picked) do
-                    local text_w = math.min(TextWidget:new{ text = word, face = small_face }:getSize().w,
+                    local text_w = math.min(TextWidget:new{ text = word, face = chip_face }:getSize().w,
                         inner - close_w - Screen:scaleBySize(28))
                     local chip_w = text_w + close_w + Screen:scaleBySize(22)
                     if row_w > 0 and row_w + chip_gap + chip_w > inner then newRow() end
@@ -474,10 +500,10 @@ function AnnotationSheet:build()
                     table.insert(row, TapBox:new{
                         Pill:new{ width = chip_w, height = chip_h, fill = BlitBuffer.COLOR_BLACK, border = 0,
                             HorizontalGroup:new{ align = "center",
-                                TextWidget:new{ text = word, face = small_face,
+                                TextWidget:new{ text = word, face = chip_face,
                                     fgcolor = BlitBuffer.COLOR_WHITE, max_width = text_w },
                                 HorizontalSpan:new{ width = Screen:scaleBySize(5) },
-                                TextWidget:new{ text = "✕", face = small_face, fgcolor = BlitBuffer.COLOR_WHITE },
+                                TextWidget:new{ text = "✕", face = chip_face, fgcolor = BlitBuffer.COLOR_WHITE },
                                 HorizontalSpan:new{ width = Screen:scaleBySize(1) },
                             } },
                         callback = function()
@@ -495,12 +521,18 @@ function AnnotationSheet:build()
         end
     end
 
-    -- 3. note, with an underlined Details / Edit (Add note) link
+    -- 3. the note: only its title and the two links. The note itself is not previewed any more -
+    -- the card could only show the first lines of it, and Details shows it whole - so the room
+    -- goes to links that are comfortable to tap.
     local has_note = nw:hasUserNote()
-    local function headLink(text, callback)
-        local tw = TextWidget:new{ text = text, face = Font:getFace("cfont", 13) }
+    local headLink = function(text, callback)
+        local tw = TextWidget:new{ text = text, face = Font:getFace("cfont", 17) }
         return TapBox:new{
-            decoratedText(tw, "underline", BlitBuffer.COLOR_BLACK),
+            -- a little air around the words, so the link is a real target
+            FrameContainer:new{ bordersize = 0, padding = 0, margin = 0,
+                padding_left = Screen:scaleBySize(6), padding_right = Screen:scaleBySize(6),
+                padding_top = Screen:scaleBySize(8), padding_bottom = Screen:scaleBySize(8),
+                decoratedText(tw, "underline", BlitBuffer.COLOR_BLACK) },
             callback = callback,
         }
     end
@@ -514,26 +546,16 @@ function AnnotationSheet:build()
         viewer:editNote(note, parent, nil, nil, self)
     end)
     local head_row = HorizontalGroup:new{ align = "center", details_link }
-    table.insert(head_row, HorizontalSpan:new{ width = Screen:scaleBySize(10) })
+    table.insert(head_row, HorizontalSpan:new{ width = Screen:scaleBySize(8) })
     table.insert(head_row, edit_link)
     table.insert(group, sectionLabel(_("YOUR NOTE"), head_row))
-    table.insert(group, VerticalSpan:new{ width = Screen:scaleBySize(6) })
-    if has_note then
-        table.insert(group, TextBoxWidget:new{
-            text = note.user_note, face = Font:getFace("cfont", 15), width = inner, line_height = 0.45,
-            height = math.min(Screen:scaleBySize(120), math.floor(H * 0.18)),
-            height_adjust = true, height_overflow_show_ellipsis = true,
-        })
-    else
-        table.insert(group, TextWidget:new{ text = _("No note yet."), face = Font:getFace("cfont", 15), fgcolor = MUTED })
-    end
     table.insert(group, VerticalSpan:new{ width = gap })
 
-    -- 4 and 5 (style, colour) are for highlights only: a bookmark has neither
+    -- 4 and 5 (style, colour) are for highlights only: a bookmark has neither.
+    -- No "STYLE" / "COLOUR" titles: the chosen style and colour already show which is which.
     if not note.bookmark then
     -- 4. style: one bordered row of four; Underline/Strikeout labels show their line;
     -- the chosen one is filled black with white bold text
-    table.insert(group, sectionLabel(_("STYLE")))
     table.insert(group, VerticalSpan:new{ width = label_gap })
     local current = note.drawer or "lighten"
     local cell_w = math.floor((inner - thin * 2 - thin * 3) / 4)
@@ -571,7 +593,6 @@ function AnnotationSheet:build()
     -- 5. colour: white rounded chips with a colour dot and the name; the chosen one has a
     -- thick black border and bold name. Widths are worked out for the bold version so
     -- choosing a colour never reflows the rows.
-    table.insert(group, sectionLabel(_("COLOUR")))
     table.insert(group, VerticalSpan:new{ width = label_gap })
     local cur_color = nw:getNormalizedColor()
     local chip_h = Screen:scaleBySize(36)
