@@ -102,7 +102,6 @@ local function getShowTotalNotes() return getSetting("show_total", true) end
 local function getTopPadding() return Screen:scaleBySize(getSetting("top_padding", DEFAULT_TOP_PADDING)) end
 local function getHideDupTitle() return getSetting("hide_dup_title", true) ~= false end
 local function getHideDupInfo() return getSetting("hide_dup_info", true) ~= false end
-local function getSwipeSetting() return getSetting("swipe_direction", "both") end
 -- What a tap on an annotation in the list does: "goto" jumps straight to the highlight in the
 -- book (the annotation card then opens on a long press), "card" opens the card on a tap.
 local function getTapSetting() return getSetting("tap_action", "goto") == "card" and "card" or "goto" end
@@ -1504,8 +1503,10 @@ function Core.Page.TextMark:paintTo(bb, x, y)
     for _, d in ipairs(self.dots) do bb:paintRect(x + d[1], y + d[2], 1, 1, d[3]) end
 end
 NoteItemWidget.TextMark = Core.Page.TextMark -- also used by the active-filter chips in the list
-function Core.Page.header(owner, title, on_back, right_items, no_back, on_close)
-    local W = Screen:getWidth()
+-- owner_width: the width the bar is laid out for. The list may be a window narrower than the screen,
+-- and then the bar (with its ✕ on the right) has to fit the window, not the screen.
+function Core.Page.header(owner, title, on_back, right_items, no_back, on_close, owner_width)
+    local W = owner_width or Screen:getWidth()
     local side = Screen:scaleBySize(8)
     local d = Geom:new{ w = W, h = TOPBAR_HEIGHT }
     local right = HorizontalGroup:new{ align = "center" }
@@ -1542,8 +1543,8 @@ function Core.Page.button(text, primary, width, callback)
         border_color = COLORS.ink, pad_x = 0, pad_y = 0,
         CenterContainer:new{ dimen = Geom:new{ w = width, h = Core.Page.BUTTON_H }, tw } }, callback = callback }
 end
-function Core.Page.footer(cancel_cb, primary_text, primary_cb)
-    local W = Screen:getWidth()
+function Core.Page.footer(cancel_cb, primary_text, primary_cb, owner_width)
+    local W = owner_width or Screen:getWidth()
     local P = Screen:scaleBySize(24)
     local inner = W - P * 2
     local gap = Screen:scaleBySize(10)
@@ -1578,8 +1579,8 @@ function Core.Page.PreviewClip:paintTo(bb, x, y)
         bb:paintBorder(x + cx - math.floor(tw / 2), y + top, tw, th, Size.border.default, BlitBuffer.COLOR_BLACK, math.floor(tw / 2))
     end
 end
-function Core.Page.preview(list, h, mark_gap, bookmarks)
-    local W = Screen:getWidth()
+function Core.Page.preview(list, h, mark_gap, bookmarks, owner_width)
+    local W = owner_width or Screen:getWidth()
     local samples = bookmarks and {
         -- the Bookmarks page: bookmarks as they show in the list, one with a note, one with a long chapter
         { book_title = "Lorem Ipsum", book_authors = "Dolor Sit", chapter = "Chapter One", bookmark = true,
@@ -1639,8 +1640,8 @@ function Core.Page.preview(list, h, mark_gap, bookmarks)
 end
 -- Core.Export page: the start of the file as it will be written (the first annotations of the list, or
 -- Lorem ipsum when the list is empty), in a fixed-width font, cut off at h.
-function Core.Page.exportPreview(list, h)
-    local W = Screen:getWidth()
+function Core.Page.exportPreview(list, h, owner_width)
+    local W = owner_width or Screen:getWidth()
     local o = Core.Export.options()
     local notes = {}
     -- the first three, long texts cut short (the preview only shows the start anyway)
@@ -1941,11 +1942,17 @@ end
 Core.States.Card = InputContainer:extend{
     anchor = "center", build = nil, modal = false, toast = false, timeout = nil, cancel_cb = nil,
     width = nil, pad_h = nil, pad_v = nil, left = nil, top = nil, -- for the ☰ menu: own size and place
+    host = nil, -- { x, y, w, h, screen_w, screen_h }: the list's window, when it is one
 }
 function Core.States.Card:init()
     local W, H = Screen:getWidth(), Screen:getHeight()
     self.screen_w, self.screen_h = W, H
-    local col_w = W > H and math.min(W, math.floor(H * 1.1)) or W
+    -- Everything is placed inside the host area (the whole screen, or the list's window), so a
+    -- card opened from a window list sits on that window, not on the screen behind it.
+    local hst = self.host or { x = 0, y = 0, w = W, h = H, screen_w = W, screen_h = H }
+    self.hst = hst
+    local hw, hh = hst.w, hst.h
+    local col_w = hw > hh and math.min(hw, math.floor(hh * 1.1)) or hw
     local margin = Screen:scaleBySize(14)
     local bw = Size.border.window
     local pad = Screen:scaleBySize(16) + bw
@@ -1954,16 +1961,19 @@ function Core.States.Card:init()
     self.box = RoundedBox:new{ width = box_w, fill = BlitBuffer.COLOR_WHITE, radius = Screen:scaleBySize(10),
         border = bw, border_color = COLORS.ink, pad_x = pad_x, pad_y = pad_y, self.build(box_w - pad_x * 2, self) }
     local box_h = self.box:getSize().h
-    self.box_x = self.left or math.floor((W - box_w) / 2)
+    -- left / top are relative to the host area
+    self.box_x = hst.x + (self.left or math.floor((hw - box_w) / 2))
     if self.top then
-        self.box_y = self.top
+        self.box_y = hst.y + self.top
     elseif self.anchor == "bottom" then
-        self.box_y = H - box_h - Screen:scaleBySize(16)
+        self.box_y = hst.y + hh - box_h - Screen:scaleBySize(16)
     else
-        self.box_y = math.floor((H - box_h) / 2)
+        self.box_y = hst.y + math.floor((hh - box_h) / 2)
     end
-    -- only the card's own area is repainted when it appears or goes away
-    self.dimen = Geom:new{ x = self.box_x, y = self.box_y, w = box_w, h = box_h }
+    -- The whole screen is this widget's area, so a tap anywhere reaches onTapOutside; the box is
+    -- what is actually drawn, at (box_x, box_y). Only the box's own area is repainted.
+    self.dimen = Geom:new{ x = 0, y = 0, w = W, h = H }
+    self.box_dimen = Geom:new{ x = self.box_x, y = self.box_y, w = box_w, h = box_h }
     self[1] = self.box
     self.ges_events = {}
     if self.modal then
@@ -1971,7 +1981,7 @@ function Core.States.Card:init()
         if Device:hasKeys() then self.key_events.Close = { { Input.group.Back } } end
     end
 end
-function Core.States.Card:paintTo(bb)
+function Core.States.Card:paintTo(bb, x, y)
     -- the screen was rotated: build the card again for the new size and place
     if (self.screen_w ~= Screen:getWidth() or self.screen_h ~= Screen:getHeight()) and not self._resize_pending then
         self._resize_pending = true
@@ -1990,7 +2000,7 @@ function Core.States.Card:paintTo(bb)
 end
 function Core.States.Card:onShow()
     if self.timeout then
-        self.timeout_cb = function() UIManager:close(self, "ui", self.dimen) end -- only its own area
+        self.timeout_cb = function() UIManager:close(self, "ui", self.box_dimen or self.dimen) end -- only its own area
         UIManager:scheduleIn(self.timeout, self.timeout_cb)
     end
 end
@@ -1999,7 +2009,9 @@ function Core.States.Card:onCloseWidget()
 end
 Core.Page.forwardGestures(Core.States.Card) -- after onShow / onCloseWidget, which it wraps
 function Core.States.Card:onTapOutside(_arg, ges)
-    if ges and ges.pos and ges.pos:intersectWith(self.dimen) then return true end
+    -- inside the box: not outside; anything else on the screen closes the card
+    local d = self.box_dimen or self.dimen
+    if ges and ges.pos and d and ges.pos:intersectWith(d) then return true end
     return self:onClose()
 end
 -- Back, tap outside, Cancel: closes, then cancel_cb (e.g. back to the menu it came from).
@@ -2039,7 +2051,7 @@ end
 function Core.States.confirmDelete(note, on_delete)
     local nw = Core.NoteWrapper:new(note)
     local has_text = nw:hasHighlightedText()
-    Core.States.Card:new{ modal = true, build = function(w, card)
+    Core.States.Card:new{ modal = true, host = Core.hostArea(Core.currentList()), build = function(w, card)
         local g = VerticalGroup:new{ align = "left" }
         local title = has_text and _("Delete this highlight?") or _("Delete this annotation?")
         if note.bookmark then title = _("Delete this bookmark?") end
@@ -2128,7 +2140,8 @@ end
 -- The ☰ menu: a card under the button with an icon, a label and a short status on each row.
 -- (Filters and sort are behind the funnel button and the tab row.)
 function Core.States.menu(list)
-    local W = Screen:getWidth()
+    local host = Core.hostArea(list)
+    local W = host.w
     local af = list.active_filter or {}
     local items = {}
     if not list.single_book then
@@ -2153,7 +2166,8 @@ function Core.States.menu(list)
     table.insert(items, { icon = "appbar.settings", label = _("Settings"), chevron = true,
         cb = function() list:showSettingsMenu() end })
     local bw = Size.border.window
-    Core.States.Card:new{ modal = true, width = math.min(Screen:scaleBySize(330), W - Screen:scaleBySize(20)),
+    Core.States.Card:new{ modal = true, host = host,
+        width = math.min(Screen:scaleBySize(330), W - Screen:scaleBySize(20)),
         left = Screen:scaleBySize(10), top = TOPBAR_HEIGHT + Screen:scaleBySize(4),
         pad_h = bw, pad_v = bw + Screen:scaleBySize(6),
         build = function(w, card)
@@ -2325,7 +2339,8 @@ function Core.States.quickPicks(single)
     }
 end
 function Core.States.sortMenu(list, on_done)
-    local W = Screen:getWidth()
+    local host = Core.hostArea(list)
+    local W = host.w
     local single = list.single_book
     local current = Core.SortState.get(single)
     local levels = Core.SortState.view(current, single)
@@ -2341,7 +2356,7 @@ function Core.States.sortMenu(list, on_done)
     local card_w = math.min(Screen:scaleBySize(360), W - Screen:scaleBySize(20))
     local bw = Size.border.window
     local too_tall = false
-    local sort_card = Core.States.Card:new{ modal = true, width = card_w,
+    local sort_card = Core.States.Card:new{ modal = true, width = card_w, host = host,
         left = W - card_w - Screen:scaleBySize(10),
         top = list.topbar_height + Screen:scaleBySize(4),
         pad_h = bw, pad_v = bw + Screen:scaleBySize(4),
@@ -2412,10 +2427,11 @@ end
 -- list of keys, and a row under it that flips the direction.
 -- on_cancel: Back / tap outside (the sort menu opens again)
 function Core.States.chooseCard(list, title, options, on_cancel)
-    local W = Screen:getWidth()
+    local host = Core.hostArea(list)
+    local W = host.w
     local card_w = math.min(Screen:scaleBySize(360), W - Screen:scaleBySize(20))
     local bw = Size.border.window
-    Core.States.Card:new{ modal = true, width = card_w, cancel_cb = on_cancel,
+    Core.States.Card:new{ modal = true, width = card_w, cancel_cb = on_cancel, host = host,
         left = W - card_w - Screen:scaleBySize(10), top = list.topbar_height + Screen:scaleBySize(4),
         pad_h = bw, pad_v = bw + Screen:scaleBySize(4),
         build = function(w, card)
@@ -2435,7 +2451,8 @@ function Core.States.chooseCard(list, title, options, on_cancel)
         end }:show()
 end
 function Core.States.sortList(list, on_done)
-    local W = Screen:getWidth()
+    local host = Core.hostArea(list)
+    local W = host.w
     local single = list.single_book
     local levels = Core.SortState.view(Core.SortState.get(single), single)
     local function apply(new_levels)
@@ -2453,7 +2470,8 @@ function Core.States.sortList(list, on_done)
     local card_w = math.min(Screen:scaleBySize(360), W - Screen:scaleBySize(20))
     local bw = Size.border.window
     local quick = Core.States.quickPicks(single)
-    Core.States.Card:new{ modal = true, width = card_w,
+    Core.States.Card:new{ modal = true, width = card_w, host = host,
+        -- relative to the host area; init() adds the area's own x / y
         left = W - card_w - Screen:scaleBySize(10), top = list.topbar_height + Screen:scaleBySize(4),
         pad_h = bw, pad_v = bw + Screen:scaleBySize(4),
         build = function(w, card)
