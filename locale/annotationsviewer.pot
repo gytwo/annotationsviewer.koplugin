@@ -1369,6 +1369,26 @@ msgstr ""
 msgid "Swipe to switch tabs"
 msgstr ""
 
+#: settings.lua
+msgid "List as a window"
+msgstr ""
+
+#: settings.lua
+msgid "Full screen"
+msgstr ""
+
+#: settings.lua
+msgid "80%, left"
+msgstr ""
+
+#: settings.lua
+msgid "80%, right"
+msgstr ""
+
+#: settings.lua
+msgid "Centred"
+msgstr ""
+
 #: main.lua:6269
 msgid "Vertical"
 msgstr ""
