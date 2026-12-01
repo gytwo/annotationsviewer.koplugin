@@ -1258,9 +1258,11 @@ function AllNotesViewer:showNotesForBook(book_path, book_title, raw_annotations,
     Core.SortState.bm_tab = nil -- a new list starts sorted for the annotation tabs (see syncSortTab)
     NotesListWidget:sortNotesList(notes_list, Core.SortState.get(true), true)
     -- focus_note: the list opens on the page that holds this annotation
+    -- `tab` is handed to the list as its start tab (see NotesListWidget:init), which is the same
+    -- thing the "start tab" setting says: choosing Bookmarks here is choosing it for next time too
     local list = NotesListWidget:new{ notes_list = notes_list, viewer = self, single_book = true, book_title = book_title,
         focus_note = focus_note,
-        active_filter = tab and { notes_presence = tab } or nil }
+        start_tab = tab }
     UIManager:show(list)
     return list
 end
@@ -1289,7 +1291,7 @@ function AllNotesViewer:showAllNotes(tab)
         Core.SortState.bm_tab = nil -- a new list starts sorted for the annotation tabs (see syncSortTab)
         NotesListWidget:sortNotesList(notes_list, Core.SortState.get(false), false)
         return NotesListWidget:new{ notes_list = notes_list, viewer = self,
-            active_filter = tab and { notes_presence = tab } or nil }
+            start_tab = tab }
     end
     local ok, widget = pcall(buildAndShow)
     if loading then pcall(UIManager.close, UIManager, loading) end
@@ -1852,7 +1854,12 @@ function Core.Page.paged(owner, W, avail, rows, opts)
     opts = opts or {}
     local fixed_n = opts.fixed or 0
     local n
-    local bar_h = FOOTER_BAR_HEIGHT + Size.line.medium
+    -- The page control: a scrollbar strip beside the text (nothing taken off the height), or the
+    -- Prev / Next bar under it. With the bar, its height is taken off here so the last row of a
+    -- page cannot run under it (splitPages keeps that much free). A page that does not take the
+    -- strip (opts.strip_bar not set) always gets the bar, whatever the setting says.
+    local strip_style = opts.strip_bar and isScrollbarStyle()
+    local bar_h = strip_style and 0 or (FOOTER_BAR_HEIGHT + Size.line.medium)
     local function wrap(g)
         if opts.left then return HorizontalGroup:new{ HorizontalSpan:new{ width = opts.left }, g } end
         return g
@@ -1862,6 +1869,18 @@ function Core.Page.paged(owner, W, avail, rows, opts)
     n = #rows
     local count = #pages
     if count == 1 and owner.ges_events then owner.ges_events.PagedSwipe = nil end
+    owner.paged_count = count -- how many pages there are (the list's swipes use it)
+    -- opts.focus_row: a row (index in `rows`) that has to be on screen, with opts.focus_if: the
+    -- owner setting it asks first (so it only jumps once, when the page is entered, and not on
+    -- every redraw). The page holding that row is shown.
+    if opts.focus_row and (not opts.focus_if or opts.focus_if()) then
+        for i, p in ipairs(pages) do
+            if opts.focus_row >= p.first and opts.focus_row <= p.last then
+                owner.page_idx = i
+                break
+            end
+        end
+    end
     owner.page_idx = math.max(1, math.min(owner.page_idx or 1, count))
     local pg = pages[owner.page_idx]
     local g = VerticalGroup:new{ align = "left" }
@@ -1869,33 +1888,68 @@ function Core.Page.paged(owner, W, avail, rows, opts)
     for i = pg.first, pg.last do table.insert(g, rows[i]) end
     local content = wrap(g)
     if count == 1 then return content end
+    -- opts.on_page: the page bar goes to this owner's method instead of rebuilding it. The list
+    -- draws its own pages (the Contents tab) and can fold a row while it is showing.
+    local on_page = opts.on_page
 
     local function go(p)
         owner.page_idx = p
-        if owner.rebuild then owner:rebuild() else owner:build(); UIManager:setDirty(owner, "ui") end
+        if on_page then on_page(p)
+        elseif owner.rebuild then owner:rebuild() else owner:build(); UIManager:setDirty(owner, "ui") end
     end
     local cur = owner.page_idx
     local has_prev, has_next = cur > 1, cur < count
-    local bar = NotesListWidget.navBar{
-        width = W, label = string.format("%d / %d", cur, count), has_prev = has_prev, has_next = has_next,
-        first = function() go(1) end, prev = function() go(cur - 1) end,
-        next = function() go(cur + 1) end, last = function() go(count) end,
-        side = Screen:scaleBySize(2),
-    }
-    -- left / right swipes and page-turn keys also turn the pages. Always left / right, whatever the
-    -- list's swipe setting: these pages turn sideways like KOReader's own menus.
+    -- The page control follows the "Page controls" setting, as it does on the annotation pages:
+    -- the scrollbar strip beside the text, or the Prev / Next bar under it.
+    local strip
+    if opts.strip_bar and owner.createPagedScrollbar then
+        -- beside the rows: it starts where the rows area starts (the owner knows where that is,
+        -- `opts.strip_top`), and runs the rest of the list's height. Only the list asks for this;
+        -- the other pages keep their own layout and just get the page bar.
+        strip = owner:createPagedScrollbar(cur, count, go, opts.strip_top or 0, W, {})
+    end
+    local bar
+    if strip then
+        bar = nil
+    else
+        bar = NotesListWidget.navBar{
+            width = W, label = string.format("%d / %d", cur, count), has_prev = has_prev, has_next = has_next,
+            first = function() go(1) end, prev = function() go(cur - 1) end,
+            next = function() go(cur + 1) end, last = function() go(count) end,
+            side = Screen:scaleBySize(2),
+        }
+    end
+    -- Swipes turn these pages, in the directions the reader chose for the list ("Swipe to turn
+    -- pages"): horizontal, vertical or both. Off: only the page bar and the keys turn them.
+    -- These pages always have a page bar, so a page is never unreachable without a swipe.
+    -- opts.any_direction: a page with no tabs to step through (Settings, the pickers): nothing else
+    -- wants one of the two directions, so both turn its pages - the setting only says whether
+    -- swipes turn pages at all.
+    local swipe = Core.getSwipeSetting()
+    local horiz = swipe == "horizontal" or swipe == "both"
+    local vert = swipe == "vertical" or swipe == "both"
+    if opts.any_direction and swipe ~= "disabled" then horiz, vert = true, true end
     owner.ges_events = owner.ges_events or {}
-    owner.ges_events.PagedSwipe = { GestureRange:new{ ges = "swipe",
-        range = Geom:new{ x = 0, y = 0, w = W, h = Screen:getHeight() } } }
-    owner.onPagedSwipe = function(_self, _args, ges)
-        local d = ges and BD.flipDirectionIfMirroredUILayout(ges.direction)
-        if d == "west" then
-            if has_next then go(cur + 1) end
-            return true
-        elseif d == "east" then
-            if has_prev then go(cur - 1) end
-            return true
+    if horiz or vert then
+        owner.ges_events.PagedSwipe = { GestureRange:new{ ges = "swipe",
+            range = Geom:new{ x = 0, y = 0, w = W, h = Screen:getHeight() } } }
+        owner.onPagedSwipe = function(_self, _args, ges)
+            local d = ges and BD.flipDirectionIfMirroredUILayout(ges.direction)
+            if not d then return end
+            -- forward: a leftwards or upwards swipe; back: rightwards or downwards
+            local forwards = (horiz and d == "west") or (vert and d == "north")
+            local backwards = (horiz and d == "east") or (vert and d == "south")
+            if forwards then
+                if has_next then go(cur + 1) end
+                return true
+            elseif backwards then
+                if has_prev then go(cur - 1) end
+                return true
+            end
         end
+    else
+        owner.ges_events.PagedSwipe = nil
+        owner.onPagedSwipe = nil
     end
     if Device:hasKeys() then
         owner.key_events = owner.key_events or {}
@@ -1905,10 +1959,35 @@ function Core.Page.paged(owner, W, avail, rows, opts)
         owner.onPagedPrev = function() if has_prev then go(cur - 1) end return true end
     end
     local used = content:getSize().h
-    return VerticalGroup:new{ align = "left", content,
-        VerticalSpan:new{ width = math.max(0, avail - bar_h - used) },
-        LineWidget:new{ dimen = Geom:new{ w = W, h = Size.line.medium }, background = COLORS.line },
-        bar }
+    local out = VerticalGroup:new{ align = "left", content }
+    if bar then
+        -- the thin line over the bar belongs with it
+        local bar_group = VerticalGroup:new{ align = "left",
+            LineWidget:new{ dimen = Geom:new{ w = W, h = Size.line.medium }, background = COLORS.line },
+            bar }
+        if opts.split_bar then
+            -- the caller puts it at the bottom of its own layout (the Contents tab does, exactly
+            -- as the annotations do with their footer): hand it back with the rows
+            return out, bar_group
+        end
+        -- otherwise push it to the bottom here: the gap is what is left of `avail` after the rows
+        -- and the bar itself (avail already leaves room for the bar, see the caller)
+        local gap = math.max(0, avail - used - bar_group:getSize().h)
+        if gap > 0 then table.insert(out, VerticalSpan:new{ width = gap }) end
+        table.insert(out, bar_group)
+    end
+    if strip then
+        -- The strip stands beside the text, not under it (a VerticalGroup would stack it below and
+        -- push it off the page). The text column is exactly `W` wide - what the rows were laid out
+        -- for - so the strip lands at the right edge of the content, where its touch area expects
+        -- it (see NotesListWidget:createPagedScrollbar).
+        return HorizontalGroup:new{ align = "top",
+            VerticalGroup:new{ align = "left",
+                LineWidget:new{ dimen = Geom:new{ w = W, h = 0 } }, -- holds the column's width
+                content },
+            strip }
+    end
+    return out
 end
 function Core.Page.countText(n, list)
     if list and list:tabKey() == "bookmarks" then
