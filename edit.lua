@@ -369,6 +369,65 @@ function View:saveNoteEdit(note, new_note_text, parent_widget, on_fail)
         self:saveFailed(on_fail)
     end
 end
+-- "Details" on the card: the same window and the same text as KOReader's highlight menu "Details"
+-- button (ReaderBookmark:showBookmarkDetails -> getBookmarkDetailsText), built the way the plugin
+-- builds the note editor: KOReader's generic TextViewer with that text assembled here, because a
+-- book that is not open has no ReaderBookmark to ask. The card has to cut a long highlight and a
+-- long note short; this shows both whole.
+function View:showDetails(note)
+    local TextViewer = require("ui/widget/textviewer")
+    local TextBoxWidget = require("ui/widget/textboxwidget")
+    local T = require("ffi/util").template
+    local bold_s, bold_e = TextBoxWidget.PTF_BOLD_START, TextBoxWidget.PTF_BOLD_END
+    local function field(label, value)
+        return T(_("%1: %2"), bold_s .. label .. bold_e, value or "")
+    end
+    -- ReaderBookmark.display_prefix: the marks its list uses to tell the kinds apart
+    local PREFIX_HIGHLIGHT = "\u{2592}\u{2002}" -- medium shade
+    local PREFIX_NOTE = "\u{F040}\u{2002}"      -- pencil
+    local PREFIX_BOOKMARK = "\u{F097}\u{2002}"  -- empty bookmark
+    -- ReaderBookmark:_getDialogHeader(bookmark, true): date • page • style • colour
+    local head = {}
+    if note.datetime and note.datetime ~= "" then table.insert(head, note.datetime) end
+    local page_no = note.page_label
+    if page_no == nil and tonumber(note.page) and tonumber(note.page) > 0 then page_no = tonumber(note.page) end
+    if page_no ~= nil and page_no ~= "" then table.insert(head, T(_("Page %1"), tostring(page_no))) end
+    local style = ({ lighten = _("Lighten"), underscore = _("Underline"),
+        strikeout = _("Strikeout"), invert = _("Invert") })[note.drawer]
+    if style then table.insert(head, style) end
+    local color = note.color and NoteItemWidget.colorLabel(note.color)
+    if color then table.insert(head, color) end
+    -- the whole highlight (or the page, for a page bookmark), paragraphs kept as paragraphs (the
+    -- card joins a highlight into one line, which a details window must not do)
+    local function paragraphs(text)
+        local out = {}
+        for p in ((text or ""):gsub("\r", "") .. "\n"):gmatch("([^\n]*)\n") do
+            p = trimParagraph(p)
+            if p ~= "" then table.insert(out, p) end
+        end
+        return table.concat(out, "\n")
+    end
+    local t = {
+        field(_("Chapter"), note.chapter),
+        "",
+        table.concat(head, " • "),
+        "",
+        (note.bookmark and PREFIX_BOOKMARK or PREFIX_HIGHLIGHT) .. paragraphs(note.text_orig or note.highlighted_text),
+        "",
+        note.user_note and (PREFIX_NOTE .. note.user_note),
+    }
+    local title = note.book_title
+    if note.bookmark then
+        title = title or _("Bookmark")
+    else
+        title = title or _("Annotation")
+    end
+    NotesListWidget.showDialog(TextViewer:new{
+        title = title,
+        text = TextBoxWidget.PTF_HEADER .. table.concat(t, "\n"),
+        text_type = "bookmark",
+    })
+end
 -- Opens the note's book: "Go to highlight" and reading a card in the book's own list use this.
 -- Editing never does: an edit of a closed book writes its sidecar directly.
 -- on_ready runs first (the card and the list close themselves there), then after_open(ui) once the
