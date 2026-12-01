@@ -482,18 +482,28 @@ function AnnotationSheet:build()
         end
     end
 
-    -- 3. note, with an underlined Edit / Add note link
+    -- 3. note, with an underlined Details / Edit (Add note) link
     local has_note = nw:hasUserNote()
-    local link = TextWidget:new{ text = has_note and _("Edit") or _("Add note"), face = Font:getFace("cfont", 13) }
-    local edit_link = TapBox:new{
-        decoratedText(link, "underline", BlitBuffer.COLOR_BLACK),
-        callback = function()
-            -- editNote closes the card itself (the list stays under it); pass no rebuild: the card
-            -- is gone by the time the note is saved
-            viewer:editNote(note, parent, nil, nil, self)
-        end,
-    }
-    table.insert(group, sectionLabel(_("YOUR NOTE"), edit_link))
+    local function headLink(text, callback)
+        local tw = TextWidget:new{ text = text, face = Font:getFace("cfont", 13) }
+        return TapBox:new{
+            decoratedText(tw, "underline", BlitBuffer.COLOR_BLACK),
+            callback = callback,
+        }
+    end
+    -- "Details": KOReader's own bookmark details window (ReaderBookmark:showBookmarkDetails), the
+    -- one its highlight menu's Details button opens: the whole highlight and the whole note, which
+    -- this card has to cut short. Kept first, next to Edit / Add note.
+    local details_link = headLink(_("Details"), function() viewer:showDetails(note) end)
+    local edit_link = headLink(has_note and _("Edit") or _("Add note"), function()
+        -- editNote closes the card itself (the list stays under it); pass no rebuild: the card
+        -- is gone by the time the note is saved
+        viewer:editNote(note, parent, nil, nil, self)
+    end)
+    local head_row = HorizontalGroup:new{ align = "center", details_link }
+    table.insert(head_row, HorizontalSpan:new{ width = Screen:scaleBySize(10) })
+    table.insert(head_row, edit_link)
+    table.insert(group, sectionLabel(_("YOUR NOTE"), head_row))
     table.insert(group, VerticalSpan:new{ width = Screen:scaleBySize(6) })
     if has_note then
         table.insert(group, TextBoxWidget:new{
