@@ -156,6 +156,11 @@ local TOPBAR_BOOK_HEIGHT = Screen:scaleBySize(54) -- one-book view: title + auth
 -- Tab row: the name on one line and its count under it, so tall enough for both.
 local TABS_HEIGHT      = Screen:scaleBySize(52)
 
+-- The tabs that filter by highlight style: their keys are KOReader's own drawer names.
+local STYLE_TABS = { { "underscore", _("Underline") }, { "lighten", _("Lighten") },
+    { "invert", _("Invert") }, { "strikeout", _("Strikeout") } }
+local STYLE_TAB_KEYS = { underscore = true, lighten = true, invert = true, strikeout = true }
+
 local FOOTER_BAR_HEIGHT = Screen:scaleBySize(48) -- page buttons bar (non-scrollbar styles)
 
 local SORT_MODES = {
@@ -552,11 +557,11 @@ function NotesListWidget:applyFilter()
                 match = has_cloze
             elseif is_bm then
                 match = false
-            elseif presence and totals[presence] then
-                -- one of the style tabs ("underscore", "lighten", "invert", "strikeout")
-                match = style == presence
+            elseif presence then
+                -- one of the style tabs ("underscore", "lighten", "invert", "strikeout"); a tab
+                -- name from an older version ("only", "exclude") matches nothing and is ignored
+                if STYLE_TAB_KEYS[presence] then match = style == presence end
             end
-            -- a tab name from an older version ("only", "exclude") is no tab any more: show all
         end
         if match then table.insert(self.filtered_notes, note) end
     end
@@ -1310,8 +1315,7 @@ function NotesListWidget:buildHeader()
         { key = nil,           label = _("All"),        n = counts.all },
     }
     -- the style tabs, in a fixed order, each only when it has something to show
-    for _i, st in ipairs({ { "underscore", _("Underline") }, { "lighten", _("Lighten") },
-            { "invert", _("Invert") }, { "strikeout", _("Strikeout") } }) do
+    for _i, st in ipairs(STYLE_TABS) do
         local n = counts[st[1]] or 0
         if n > 0 or presence == st[1] then
             table.insert(tab_list, { key = st[1], label = st[2], n = n })
@@ -1446,6 +1450,9 @@ function NotesListWidget:buildHeader()
 end
 
 function NotesListWidget:setNotesPresence(key)
+    -- "all" (the All tab) is no presence filter at all; keeping it as nil is what every reader
+    -- of active_filter.notes_presence expects.
+    if key == "all" then key = nil end
     self.active_filter = self.active_filter or {}
     if self.active_filter.notes_presence == key then return end
     self.active_filter.notes_presence = key
@@ -1662,6 +1669,8 @@ function NotesListWidget:updatePage()
     self.ges_events.Hold = { GestureRange:new{ ges = "hold", range = Geom:new{ x = 0, y = self.title_height, w = tap_width, h = tap_height } } }
     -- Narrow swipe range so the scrollbar column isn't claimed by page-turn swipes
     local swipe_range = Geom:new{ x = 0, y = 0, w = tap_width, h = self.height }
+    -- A swipe does one thing, and each of the two settings only takes directions the other one
+    -- leaves free (Core.swipesClash keeps them apart), so a direction never runs both.
     local swipe_setting = getSwipeSetting()
     local horiz = swipe_setting == "horizontal" or swipe_setting == "both"
     local vert = swipe_setting == "vertical" or swipe_setting == "both"
@@ -1669,6 +1678,14 @@ function NotesListWidget:updatePage()
     self.ges_events.SwipeEast  = horiz and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "east" } } or nil
     self.ges_events.SwipeNorth = vert and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "north" } } or nil
     self.ges_events.SwipeSouth = vert and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "south" } } or nil
+    -- The same four swipes, for stepping through the tabs, when the setting asks for them
+    local tab_setting = Core.getSwipeTabSetting()
+    local tab_horiz = tab_setting == "horizontal" or tab_setting == "both"
+    local tab_vert = tab_setting == "vertical" or tab_setting == "both"
+    self.ges_events.TabSwipeWest  = tab_horiz and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "west" } } or nil
+    self.ges_events.TabSwipeEast  = tab_horiz and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "east" } } or nil
+    self.ges_events.TabSwipeNorth = tab_vert and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "north" } } or nil
+    self.ges_events.TabSwipeSouth = tab_vert and { GestureRange:new{ ges = "swipe", range = swipe_range, direction = "south" } } or nil
 
     UIManager:setDirty(self, "ui")
 end
@@ -2788,6 +2805,37 @@ function NotesListWidget:onSwipeWest()  return self:onGotoNextPage() end
 function NotesListWidget:onSwipeNorth() return self:onGotoNextPage() end
 function NotesListWidget:onSwipeEast()  return self:onGotoPrevPage() end
 function NotesListWidget:onSwipeSouth() return self:onGotoPrevPage() end
+-- The tabs a swipe can step through, in the order they are drawn: only the ones that are on screen
+-- take part, or a step would land on an empty, hidden tab. "all" stands for the All tab, which is
+-- always there (its notes_presence is nil). It is a string here because a nil in the array would
+-- end it and the list would look empty.
+function NotesListWidget:tabKeys()
+    local counts = self.tab_counts or {}
+    local presence = self.active_filter and self.active_filter.notes_presence or "all"
+    local keys = { "all" }
+    for _i, st in ipairs(STYLE_TABS) do
+        if (counts[st[1]] or 0) > 0 or presence == st[1] then table.insert(keys, st[1]) end
+    end
+    if (counts.custom or 0) > 0 or presence == "custom" then table.insert(keys, "custom") end
+    if (counts.bookmarks or 0) > 0 or presence == "bookmarks" then table.insert(keys, "bookmarks") end
+    return keys
+end
+-- Step to the next (or previous) tab, wrapping around: the last one leads back to All.
+function NotesListWidget:stepTab(step)
+    local keys = self:tabKeys()
+    if #keys < 2 then return false end
+    local presence = self.active_filter and self.active_filter.notes_presence or "all"
+    local cur = 1
+    for i = 1, #keys do if keys[i] == presence then cur = i break end end
+    local nxt = ((cur - 1 + step) % #keys) + 1
+    -- setNotesPresence turns "all" (the All tab) into nil itself
+    self:setNotesPresence(keys[nxt])
+    return true
+end
+function NotesListWidget:onTabSwipeWest()  return self:stepTab(1) end
+function NotesListWidget:onTabSwipeNorth() return self:stepTab(1) end
+function NotesListWidget:onTabSwipeEast()  return self:stepTab(-1) end
+function NotesListWidget:onTabSwipeSouth() return self:stepTab(-1) end
 -- The plugin's own gesture events: a gesture set to one of these does nothing while the list is
 -- open (it would open a second list on top).
 NotesListWidget.OWN_EVENTS = { ShowAnnotationsHere = true, ShowBookmarksHere = true, ShowAllAnnotations = true,
