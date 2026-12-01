@@ -154,6 +154,17 @@ function AnnotationSheet:init()
     if Device:hasKeys() then
         self.key_events.Close = { { Input.group.Back } }
     end
+    -- tracked like every other window the plugin shows: a tap outside this card has to know
+    -- whether one of the card's own dialogs (Details, Edit note, the pickers) is open above it.
+    -- Registered here as well as through onShow, so the order is right even before it is shown.
+    local NL = require("noteslist")
+    if NL.trackWindow then
+        NL.trackWindow(self)
+        if NL._windows and not NL._windows[self] then
+            NL._window_n = (NL._window_n or 0) + 1
+            NL._windows[self] = NL._window_n
+        end
+    end
     self:build()
 end
 -- Row-by-row helpers for rounded shapes we draw ourselves (exact control over corners).
@@ -710,6 +721,11 @@ end
 function AnnotationSheet:onTapOutside(_, ges)
     local pos = ges and ges.pos
     if not pos then return true end
+    -- A window of the plugin opened from this card (Details, Edit note, the question / word
+    -- pickers, a confirm) is on top of it: a tap outside is for that one to close, not for this
+    -- card (closing the card under it would leave the dialog alone on the screen).
+    local NL = require("noteslist")
+    if NL.windowAbove and NL.windowAbove(self) then return true end
     -- The sheet's own place on screen: its dimen is kept up to date by paintTo. Until it has been
     -- painted there is nothing of it to tap "outside" of, and the tap being handled is the one
     -- that opened it.
