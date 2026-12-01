@@ -3102,13 +3102,17 @@ end
 -- gesture isn't on a row). Rows are the positions recorded when the page was drawn.
 function NotesListWidget:rowAt(ges)
     if not ges or not ges.pos then return end
+    -- A window sits somewhere inside the screen: work in the list's own coordinates before any
+    -- of the checks below (they all describe places inside the list).
+    local ox, oy = self.win_x or 0, self.win_y or 0
+    local inset = self.inset or 0
+    local tap_x = ges.pos.x - ox - inset
+    local tap_y = ges.pos.y - oy - inset
     -- exclude scrollbar column
     local pag_style = getPaginationStyle()
-    if isScrollbarStyle(pag_style) and self.sb_x and not self.no_scrollbar and ges.pos.x >= self.sb_x then
+    if isScrollbarStyle(pag_style) and self.sb_x and not self.no_scrollbar and tap_x >= self.sb_x then
         return
     end
-    -- a window sits somewhere inside the screen: work in the list's own coordinates
-    local tap_y = ges.pos.y - (self.win_y or 0)
     if tap_y < self.title_height then return end
     local rel_y = tap_y - (self.tap_rows_origin_y or self.title_height)
     for _, row in ipairs(self.tap_rows or {}) do
