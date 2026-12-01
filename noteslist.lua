@@ -153,7 +153,8 @@ local SB_MARGIN_V_BOTTOM = SB_MARGIN_V_TOP -- same space below as above
 
 local TOPBAR_BOOK_HEIGHT = Screen:scaleBySize(54) -- one-book view: title + author line, a bit taller to fit the larger second line
 
-local TABS_HEIGHT      = Screen:scaleBySize(38)
+-- Tab row: the name on one line and its count under it, so tall enough for both.
+local TABS_HEIGHT      = Screen:scaleBySize(52)
 
 local FOOTER_BAR_HEIGHT = Screen:scaleBySize(48) -- page buttons bar (non-scrollbar styles)
 
@@ -458,8 +459,8 @@ function NotesListWidget:applyFilter()
     if NoteItemWidget._lower_n > 100000 then NoteItemWidget._lower, NoteItemWidget._lower_n = {}, 0 end
     self.filtered_notes = {}
     -- counts: what each tab shows with the filters; totals: what it would show without them
-    local counts = { all = 0, highlights = 0, notes = 0, bookmarks = 0, custom = 0 }
-    local totals = { all = 0, highlights = 0, notes = 0, bookmarks = 0, custom = 0 }
+    local counts = { all = 0, underscore = 0, lighten = 0, invert = 0, strikeout = 0, bookmarks = 0, custom = 0 }
+    local totals = { all = 0, underscore = 0, lighten = 0, invert = 0, strikeout = 0, bookmarks = 0, custom = 0 }
     for _, note in ipairs(self.notes_list) do
         local match = true
         local is_bm = note.bookmark == true
@@ -530,17 +531,18 @@ function NotesListWidget:applyFilter()
             end
         end
         -- Notes presence (the tab) last, so the tab counts can be taken before it.
-        -- Bookmarks only show in their own tab; All, Highlights and Notes leave them out.
+        -- Bookmarks only show in their own tab; All and the style tabs leave them out.
         -- "Custom": the annotations that have picked words or a question of their own
-        local has_note = note.user_note ~= nil and note.user_note ~= ""
         local has_cloze = not is_bm and (NoteItemWidget.clozePhrases(note) ~= nil
             or NoteItemWidget.noteQuestion(note) ~= nil)
-        local tab = is_bm and "bookmarks" or (has_note and "notes" or "highlights")
-        totals[tab] = totals[tab] + 1
+        -- the style tab of a highlight: underscore / lighten / invert / strikeout
+        local style = is_bm and "bookmarks" or (note.drawer or "lighten")
+        if not totals[style] then style = "lighten" end -- a style KOReader no longer has draws as lighten
+        totals[style] = totals[style] + 1
         if has_cloze then totals.custom = totals.custom + 1 end
         if not is_bm then totals.all = totals.all + 1 end
         if match then
-            counts[tab] = counts[tab] + 1
+            counts[style] = counts[style] + 1
             if has_cloze then counts.custom = counts.custom + 1 end
             if not is_bm then counts.all = counts.all + 1 end
             local presence = self.active_filter and self.active_filter.notes_presence
@@ -550,11 +552,11 @@ function NotesListWidget:applyFilter()
                 match = has_cloze
             elseif is_bm then
                 match = false
-            elseif presence == "only" then
-                match = has_note
-            elseif presence == "exclude" then
-                match = not has_note
+            elseif presence and totals[presence] then
+                -- one of the style tabs ("underscore", "lighten", "invert", "strikeout")
+                match = style == presence
             end
+            -- a tab name from an older version ("only", "exclude") is no tab any more: show all
         end
         if match then table.insert(self.filtered_notes, note) end
     end
@@ -570,10 +572,14 @@ function NotesListWidget:syncSortTab()
     Core.SortState.bm_tab = bm
     if Core.SortState.get(self.single_book) ~= before then self:applySort() end
 end
--- Key of the open tab in tab_counts / tab_totals.
+-- Key of the open tab in tab_counts / tab_totals. The style tabs use the drawer name itself
+-- ("underscore", "lighten", "invert", "strikeout"); a no longer known style counts as lighten.
 function NotesListWidget:tabKey()
     local presence = self.active_filter and self.active_filter.notes_presence
-    return ({ only = "notes", exclude = "highlights", bookmarks = "bookmarks", custom = "custom" })[presence or ""] or "all"
+    local totals = self.tab_totals
+    if presence == "bookmarks" or presence == "custom" then return presence end
+    if presence and totals and totals[presence] then return presence end
+    return "all"
 end
 -- Scrollbar marks follow the sort order: a mark where the group changes. Books (or authors) when
 -- sorted by book / author / file, months when sorted by date, chapters in one book sorted by location.
@@ -1288,9 +1294,11 @@ function NotesListWidget:buildHeader()
         RightContainer:new{ dimen = bar_dimen, right },
     })
 
-    -- 2. tabs: All / Highlights (no note) / Notes / Bookmarks, plus the sort button. The
-    -- Bookmarks tab is only there when some book has bookmarks.
-    local counts = self.tab_counts or { all = 0, highlights = 0, notes = 0, bookmarks = 0, custom = 0 }
+    -- 2. tabs: All / Underline / Lighten / Invert / Strikeout / (Custom) / (Bookmarks), plus the
+    -- sort button. The four style tabs are the highlight styles; a style no annotation uses is not
+    -- shown (or takes room from the others). The Bookmarks tab is only there when some book has
+    -- bookmarks.
+    local counts = self.tab_counts or { all = 0, underscore = 0, lighten = 0, invert = 0, strikeout = 0, bookmarks = 0, custom = 0 }
     local presence = self.active_filter and self.active_filter.notes_presence
     local show_counts = getShowTotalNotes()
     local tab_face = Font:getFace("cfont", 15)
@@ -1299,48 +1307,111 @@ function NotesListWidget:buildHeader()
     local row_h = TABS_HEIGHT - line_h
     local tabs = HorizontalGroup:new{ align = "top", HorizontalSpan:new{ width = h_pad } }
     local tab_list = {
-        { key = nil,       label = _("All"),        n = counts.all },
-        { key = "exclude", label = _("Highlights"), n = counts.highlights },
-        { key = "only",    label = _("Notes"),      n = counts.notes },
+        { key = nil,           label = _("All"),        n = counts.all },
     }
-    -- "Custom": only there once some annotation has picked words, since the tab would be empty
-    -- otherwise (and take room from the others on a narrow screen)
-    if (self.tab_totals and self.tab_totals.custom or 0) > 0 or presence == "custom" then
+    -- the style tabs, in a fixed order, each only when it has something to show
+    for _i, st in ipairs({ { "underscore", _("Underline") }, { "lighten", _("Lighten") },
+            { "invert", _("Invert") }, { "strikeout", _("Strikeout") } }) do
+        local n = counts[st[1]] or 0
+        if n > 0 or presence == st[1] then
+            table.insert(tab_list, { key = st[1], label = st[2], n = n })
+        end
+    end
+    -- "Custom": only there when something is left to show (after the filters), like the style tabs
+    if (counts.custom or 0) > 0 or presence == "custom" then
         table.insert(tab_list, { key = "custom", label = _("Custom"), n = counts.custom or 0 })
     end
-    if (self.tab_totals and self.tab_totals.bookmarks or 0) > 0 or presence == "bookmarks" then
+    if (counts.bookmarks or 0) > 0 or presence == "bookmarks" then
         table.insert(tab_list, { key = "bookmarks", label = _("Bookmarks"), n = counts.bookmarks or 0 })
+    end
+    -- The sort button is always there (at least its arrow), so the tabs must leave room for it:
+    -- arrow + its padding on both sides.
+    local arrow_size = Screen:scaleBySize(14)
+    local sort_min_w = arrow_size + h_pad + math.floor(h_pad / 2)
+    local avail = w - sort_min_w -- the tabs must stop here
+    -- Each tab is two lines: its name on top, its count under it (when shown). So the width of a
+    -- tab is the wider of the two, and the counts never push the tabs into the sort button.
+    local count_face = Font:getFace("cfont", 13)
+    local function tabTextWidth(tab)
+        local name_w = TextWidget:new{ text = tab.label, face = tab_face, bold = true }:getSize().w
+        if not show_counts then return name_w end
+        local count_w = TextWidget:new{ text = tostring(tab.n), face = count_face }:getSize().w
+        return math.max(name_w, count_w)
+    end
+    local function tabsWidth(gap)
+        local total = h_pad -- room before the first tab
+        for i, tab in ipairs(tab_list) do
+            total = total + tabTextWidth(tab)
+            if tab.key == "bookmarks" then
+                -- its separating dot with a gap on either side
+                total = total + math.max(Screen:scaleBySize(4), math.floor(gap / 2)) * 2
+                    + Screen:scaleBySize(8)
+            elseif i > 1 then
+                total = total + gap
+            end
+        end
+        return total
+    end
+    local max_gap = Screen:scaleBySize(20)
+    local min_gap = Screen:scaleBySize(4)
+    local tab_gap = max_gap
+    if tabsWidth(max_gap) > avail then
+        if tabsWidth(min_gap) <= avail then
+            -- the closest gap that still fits
+            local lo, hi = min_gap, max_gap
+            while hi - lo > 1 do
+                local mid = math.floor((lo + hi) / 2)
+                if tabsWidth(mid) <= avail then lo = mid else hi = mid end
+            end
+            tab_gap = lo
+        else
+            -- not even the names fit: make the text smaller (down to 11pt), so the row always
+            -- stops before the sort button.
+            tab_gap = min_gap
+            for size = 14, 11, -1 do
+                tab_face = Font:getFace("cfont", size)
+                if tabsWidth(min_gap) <= avail then break end
+            end
+        end
     end
     for i, tab in ipairs(tab_list) do
         local active = (presence == tab.key)
-        local text = tab.label .. (show_counts and ("  " .. tab.n) or "")
         local tw = TextWidget:new{
-            text = text, face = tab_face, bold = active,
+            text = tab.label, face = tab_face, bold = active,
             fgcolor = active and COLORS.ink or COLORS.muted,
         }
-        -- every tab is as wide as its bold (chosen) text, so nothing moves when another tab is chosen
-        local tab_w = active and tw:getSize().w or TextWidget:new{ text = text, face = tab_face, bold = true }:getSize().w
+        -- every tab is as wide as its bold (chosen) name, so nothing moves when another tab is
+        -- chosen; the count line is smaller and narrower, and does not widen the tab
+        local tab_w = active and tw:getSize().w
+            or TextWidget:new{ text = tab.label, face = tab_face, bold = true }:getSize().w
+        -- two lines: the name, and under it the count when counts are shown
+        local lines = VerticalGroup:new{ align = "center" }
+        table.insert(lines, tw)
+        if show_counts then
+            table.insert(lines, TextWidget:new{ text = tostring(tab.n), face = count_face,
+                bold = active, fgcolor = active and COLORS.ink or COLORS.muted })
+        end
         local box = VerticalGroup:new{
-            CenterContainer:new{ dimen = Geom:new{ w = tab_w, h = row_h - underline_h }, tw },
+            CenterContainer:new{ dimen = Geom:new{ w = tab_w, h = row_h - underline_h }, lines },
             active and LineWidget:new{ dimen = Geom:new{ w = tab_w, h = underline_h }, background = BlitBuffer.COLOR_BLACK }
                 or VerticalSpan:new{ width = underline_h },
         }
         if tab.key == "bookmarks" then
             -- Bookmarks are not annotations: a dot sets that tab apart from the ones before it
-            local dot_gap = Screen:scaleBySize(12)
+            local dot_gap = math.max(Screen:scaleBySize(4), math.floor(tab_gap / 2))
             table.insert(tabs, HorizontalSpan:new{ width = dot_gap })
             table.insert(tabs, CenterContainer:new{ dimen = Geom:new{ w = Screen:scaleBySize(8), h = row_h - underline_h },
                 TextWidget:new{ text = "•", face = tab_face, fgcolor = COLORS.muted } })
             table.insert(tabs, HorizontalSpan:new{ width = dot_gap })
         elseif i > 1 then
-            table.insert(tabs, HorizontalSpan:new{ width = Screen:scaleBySize(20) })
+            table.insert(tabs, HorizontalSpan:new{ width = tab_gap })
         end
         table.insert(tabs, TapBox:new{ box, callback = function() self:setNotesPresence(tab.key) end })
     end
-    -- The tabs keep their size; the sort label gets the room that is left. When that is too
-    -- little for a readable label (four tabs on a narrow screen), only the arrow is shown.
-    local arrow_size = Screen:scaleBySize(14)
-    local sort_room = w - tabs:getSize().w - h_pad - math.floor(h_pad / 2) - arrow_size - Screen:scaleBySize(3 + 16)
+    -- The sort label gets the room the tabs leave. When that is too little for a readable label
+    -- (five tabs on a narrow screen), only the arrow is shown.
+    local tabs_w = tabs:getSize().w
+    local sort_room = w - tabs_w - sort_min_w - Screen:scaleBySize(3 + 16)
     local sort_label = HorizontalGroup:new{ align = "center" }
     if sort_room >= Screen:scaleBySize(48) then
         table.insert(sort_label, TextWidget:new{
@@ -1355,6 +1426,8 @@ function NotesListWidget:buildHeader()
         CenterContainer:new{ dimen = Geom:new{ w = sort_label:getSize().w + h_pad, h = row_h }, sort_label },
         callback = function() self:showSortMenu() end,
     }
+    -- The tabs sit in a box that stops before the sort button; with the widths worked out above
+    -- they never reach into it.
     local tabs_dimen = Geom:new{ w = w, h = row_h }
     table.insert(header, OverlapGroup:new{
         dimen = tabs_dimen, allow_mirroring = false,
@@ -2442,7 +2515,8 @@ end
 function NotesListWidget:exportFilterLabel()
     local af = self.active_filter or {}
     local parts = {}
-    local tabs = { exclude = _("Highlights"), only = _("Notes"), bookmarks = _("Bookmarks"), custom = _("Custom") }
+    local tabs = { underscore = _("Underline"), lighten = _("Lighten"), invert = _("Invert"),
+        strikeout = _("Strikeout"), bookmarks = _("Bookmarks"), custom = _("Custom") }
     if af.notes_presence and tabs[af.notes_presence] then table.insert(parts, tabs[af.notes_presence]) end
     local chips = self:getFilterChips(true)
     for k = 1, #chips do
