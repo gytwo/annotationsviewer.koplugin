@@ -1607,6 +1607,10 @@ function NotesListWidget:setNotesPresence(key)
     self.active_filter.notes_presence = key
     self.current_page = 1
     self.page_idx = 1 -- a paged page (the Contents tab) starts at its first page
+    -- Leaving the Contents tab: its swipes must go back to turning the annotations' pages. Set
+    -- here, not only where updatePage clears it: a tab tapped while the Contents page is up has
+    -- to stop using that page's paging at once.
+    if key ~= "toc" then self.toc_view = nil end
     self._toc_seeded = nil -- entering the Contents tab: open the way to the current chapter again
     self._toc_focused = nil -- and show the page holding it
     self._toc_expanded = nil -- and read the remembered folds afresh
@@ -1652,8 +1656,8 @@ end
 
 -- The Contents tab: the open book's table of contents (see Core.getOpenBookToc). A row with
 -- children shows an arrow: tapping the arrow folds / unfolds it, tapping the title goes to that
--- chapter and closes the list (the reader is under it). Which rows are folded is remembered per
--- book and per list, in doc_settings like SideToc does, so it survives reopening the list.
+-- chapter and closes the list (the reader is under it). The folding lives in the widget for the
+-- visit it belongs to: the tab starts folded down to the chapter being read every time.
 function NotesListWidget:updateTocPage()
     local header = self:buildHeader()
     local inset = self.inset or 0
