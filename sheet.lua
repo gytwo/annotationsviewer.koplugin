@@ -143,6 +143,14 @@ end
 
 local AnnotationSheet = InputContainer:extend{
     note = nil, viewer = nil, parent_widget = nil,
+    -- It says it does NOT cover the screen, even though its dimen is the whole screen: dimen is
+    -- where a tap outside the card is caught, but what it actually paints is the sheet at the
+    -- bottom. KOReader repaints from the topmost window that says it covers the screen downwards,
+    -- and takes everything under that one as hidden - the list's own line says the same thing
+    -- (NotesListWidget:computeLayout covers only when it really covers). Claiming it here left the
+    -- strip above the sheet undrawn when a rebuild made the card shorter: the card no longer
+    -- reaches it and the list was not painted either.
+    covers_fullscreen = false,
 }
 function AnnotationSheet:init()
     -- the tap area is the whole screen (a tap anywhere outside the sheet closes it); where the
@@ -714,9 +722,16 @@ function AnnotationSheet:build()
     self.host = host
     self[1] = Core.placeInHost(inner_box, host, W, H)
 end
+-- Redraw the card after its contents changed (a picked word or a question removed, which makes it
+-- shorter). It is closed and shown again rather than rebuilt in place, the way the cloud library's
+-- book dialog does it: the card only knows its own rectangle once it has been painted, and a
+-- shorter card leaves the strip the old one filled unpainted (nothing paints over it - the card
+-- no longer reaches there, and the list under it is not repainted either). Closing takes it off
+-- the stack and showing it puts it back at its new size, with the screen under it drawn again.
 function AnnotationSheet:rebuild()
+    UIManager:close(self, "ui")
     self:build()
-    UIManager:setDirty(self, "ui")
+    UIManager:show(self, "ui")
 end
 function AnnotationSheet:onTapOutside(_, ges)
     local pos = ges and ges.pos
