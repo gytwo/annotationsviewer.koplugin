@@ -1128,7 +1128,12 @@ function AllNotesViewer:getBookInfo(book_path, data, key, sidecar)
     if not title or title == "" then title = filename:gsub("%.[^.]+$", "") end
     
     local info = { path = book_path, filename = filename, title = title or filename, authors = authors or "Unknown", tags = tags,
-        series = series, language = language }
+        series = series, language = language,
+        -- what review mode keeps in the same sidecar (picked words, questions): carried along
+        -- here, with the rest of the file that has just been read, so nothing has to open that
+        -- sidecar a second time to find them
+        review_cloze = data.annotationsviewer_cloze,
+        review_question = data.annotationsviewer_question }
     Core._book_info_cache[book_path] = { data = info, mtime = info_key }
     return info
 end
@@ -1169,6 +1174,8 @@ function AllNotesViewer:findAllNotes()
                 title = book_info.title, authors = book_info.authors,
                 series = book_info.series, language = book_info.language,
                 tags = book_info.tags, notes = annotations,
+                review_cloze = book_info.review_cloze,
+                review_question = book_info.review_question,
             })
         end
     end
@@ -1237,6 +1244,8 @@ function AllNotesViewer.listNote(note, book, book_tags)
     return {
         book_title = book.title, book_authors = book.authors, book_filename = book.filename, book_path = book.path,
         book_series = book.series, book_language = book.language,
+        -- the review data of the book, carried from the sidecar that was read for its annotations
+        book_review_cloze = book.review_cloze, book_review_question = book.review_question,
         page = note.page, chapter = note.chapter, order = note.order,
         pos0 = note.pos0, pos1 = note.pos1,
         highlighted_text = note.text, user_note = note.notes,
@@ -1250,7 +1259,9 @@ function AllNotesViewer:showNotesForBook(book_path, book_title, raw_annotations,
     local notes_list = {}
     local book = { title = book_title, authors = book_info and book_info.authors or nil,
         filename = book_path:match("([^/\\]+)$") or book_path, path = book_path,
-        series = book_info and book_info.series, language = book_info and book_info.language }
+        series = book_info and book_info.series, language = book_info and book_info.language,
+        review_cloze = book_info and book_info.review_cloze,
+        review_question = book_info and book_info.review_question }
     local book_tags = AllNotesViewer.splitTags(book_info and book_info.tags)
     for _, note in ipairs(raw_annotations) do
         table.insert(notes_list, AllNotesViewer.listNote(note, book, book_tags))
@@ -1282,7 +1293,8 @@ function AllNotesViewer:showAllNotes(tab)
         local notes_list = {}
         for _, book_data in ipairs(all_notes_by_book) do
             local book = { title = book_data.title, authors = book_data.authors, filename = book_data.filename, path = book_data.path,
-                series = book_data.series, language = book_data.language }
+                series = book_data.series, language = book_data.language,
+                review_cloze = book_data.review_cloze, review_question = book_data.review_question }
             local book_tags = AllNotesViewer.splitTags(book_data.tags)
             for _, note in ipairs(book_data.notes) do
                 table.insert(notes_list, AllNotesViewer.listNote(note, book, book_tags))
