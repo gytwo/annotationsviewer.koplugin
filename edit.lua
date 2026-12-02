@@ -153,6 +153,11 @@ function View:deleteAnnotation(note, parent_widget)
         end
     end
     if deleted then
+        -- the review data of this annotation goes with it: its picked words and its question are
+        -- filed under a key built from the annotation's own datetime, so nothing could ever read
+        -- them again, and they would stay in the book's sidecar for good
+        local NoteItemWidget = require("noteitem")
+        if NoteItemWidget.forgetNote then NoteItemWidget.forgetNote(note) end
         self:clearBookCache(note.book_path)
         self:updateListedNote(parent_widget, note, function(_, i) table.remove(parent_widget.notes_list, i) end)
     elseif ui then -- the book is open but its copy of this annotation is gone
