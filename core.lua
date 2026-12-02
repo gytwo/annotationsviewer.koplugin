@@ -687,6 +687,47 @@ function Core.getLiveReader(book_path)
     end
 end
 
+-- The settings of a book, for the review data that belongs to it (the picked words and the
+-- questions). It is kept with the book rather than in the plugin's settings file, which is one
+-- file for the whole library and would grow with every book that has any.
+-- The book open in the reader is answered from the reader's own doc_settings: opening a second
+-- DocSettings for a file another instance holds would give two copies that overwrite each other.
+function Core.bookSettings(book_path)
+    if not book_path or book_path == "" then return nil end
+    local ok_ui, ReaderUI = pcall(require, "apps/reader/readerui")
+    local ui = ok_ui and ReaderUI and ReaderUI.instance
+    if ui and ui.document and ui.doc_settings and ui.document.file == book_path then
+        return ui.doc_settings
+    end
+    local ok, doc_settings = pcall(DocSettings.open, DocSettings, book_path)
+    if not ok or not doc_settings then return nil end
+    return doc_settings
+end
+
+function Core.readBookSetting(book_path, key)
+    local doc_settings = Core.bookSettings(book_path)
+    if not doc_settings then return nil end
+    local ok_read, value = pcall(doc_settings.readSetting, doc_settings, key)
+    if not ok_read then return nil end
+    return value
+end
+
+-- Writes (or, with a nil value, removes) one key in the book's settings and saves them. Returns
+-- true when it went through.
+function Core.writeBookSetting(book_path, key, value)
+    local doc_settings = Core.bookSettings(book_path)
+    if not doc_settings then return false end
+    local ok_write
+    if value == nil then
+        ok_write = pcall(doc_settings.delSetting, doc_settings, key)
+    else
+        ok_write = pcall(doc_settings.saveSetting, doc_settings, key, value)
+    end
+    if not ok_write then return false end
+    pcall(doc_settings.flush, doc_settings)
+    return true
+end
+
 -- The book isn't open: find the annotation for `note` in its sidecar, call fn(item, list, index)
 -- on it and save the sidecar. Returns true if the annotation was found. As in the original plugin.
 function Core.editStoredAnnotation(note, fn)
