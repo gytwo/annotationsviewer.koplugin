@@ -50,26 +50,139 @@ local Pill = UI.Pill
 
 local NoteItemWidget = InputContainer:extend{ width = nil, note = nil, show_parent = nil, is_last = false, is_preview = false, disable_tap = false, skip_title = false, skip_info = false }
 NoteItemWidget.review_on = false -- set by the list (NotesListWidget:setReviewMode)
--- Custom cover: the words a reader picked inside a highlight, kept per book and per annotation.
+-- Custom cover: the words a reader picked inside a highlight, kept per annotation.
 -- In review mode a highlight that has any covers just those words instead of the whole line (it is
 -- the finer-grained counterpart of the whole-line cover); a highlight with none is covered whole.
--- { [book_path] = { [annotation key] = { phrase, phrase, ... } } }
+-- { [annotation key] = { phrase, phrase, ... } }
 -- The key is the annotation's datetime plus its position, which tells two annotations of one book
--- apart across a reload. Kept in the settings file, not in the book: this is a display choice.
+-- apart across a reload.
+-- Kept in the book's own sidecar (.sdr), with the book: the plugin's settings file is one file for
+-- the whole library, and this grows with every book that has any - in the sidecar it goes wherever
+-- the book goes and the settings file stays small.
 NoteItemWidget.CLOZE_KEY = "annotationsviewer_cloze"
 -- The notes that carry a copy of their phrases (weak keys: a note that goes away takes its entry
 -- with it). Used by "Remove all" to clear the copies along with the saved setting.
 NoteItemWidget._cloze_notes = setmetatable({}, { __mode = "k" })
-function NoteItemWidget.clozeStore()
-    local v = Core.G:readSetting(NoteItemWidget.CLOZE_KEY)
-    if type(v) ~= "table" then return {} end
-    return v
+-- A book's review tables, read once and kept: every note asks for its picked words and its
+-- question while it is drawn, and reading them from the book's settings each time meant opening
+-- that sidecar over and over (a page of notes is tens of opens, each a file read and a parse) -
+-- which is what made drawing a page, and switching tabs, slow. Dropped whenever they are written.
+-- { [book_path] = { cloze = <table or false>, question = <table or false> } }
+NoteItemWidget._book_review = {}
+function NoteItemWidget.reviewSettingFor(book_path, field)
+    if not book_path then return {} end
+    local slot = NoteItemWidget._book_review[book_path]
+    if not slot then slot = {} NoteItemWidget._book_review[book_path] = slot end
+    local key = field == NoteItemWidget.CLOZE_KEY and "cloze" or "question"
+    if slot[key] == nil then
+        local v = Core.readBookSetting(book_path, field)
+        slot[key] = (type(v) == "table") and v or false
+    end
+    return type(slot[key]) == "table" and slot[key] or {}
+end
+function NoteItemWidget.forgetReviewSetting(book_path)
+    if book_path then NoteItemWidget._book_review[book_path] = nil end
+end
+-- This book's picked words: { [annotation key] = { phrase, ... } }.
+-- A note that carries the book's copy of them (book_review_cloze, put there by the list from the
+-- sidecar it read anyway) hands it back as it is; otherwise it is read once per book and kept.
+function NoteItemWidget.clozeStore(note)
+    if note and note.book_review_cloze ~= nil then return note.book_review_cloze or {} end
+    if not note then return {} end
+    return NoteItemWidget.reviewSettingFor(note.book_path, NoteItemWidget.CLOZE_KEY)
 end
 function NoteItemWidget.clozeKeyFor(note)
     if not note then return nil end
     local pos = note.pos0
     if type(pos) == "table" then pos = tostring(pos.x) .. "," .. tostring(pos.y) end
     return tostring(note.datetime or "") .. "|" .. tostring(pos or note.page or "")
+end
+-- Drops whatever review data this annotation has (its picked words and its question) from the
+-- book's settings. Called when the annotation itself is deleted: the key carries the annotation's
+-- own datetime, so the entry can never be reached again once the annotation is gone - left there
+-- it is only dead weight in the book's sidecar.
+function NoteItemWidget.forgetNote(note)
+    if not note or not note.book_path then return end
+    local key = NoteItemWidget.clozeKeyFor(note)
+    if not key then return end
+    NoteItemWidget._cloze_notes[note] = nil
+    for _i, field in ipairs({ NoteItemWidget.CLOZE_KEY, "annotationsviewer_question" }) do
+        local store = Core.readBookSetting(note.book_path, field)
+        if type(store) == "table" and store[key] ~= nil then
+            store[key] = nil
+            Core.writeBookSetting(note.book_path, field, next(store) and store or nil)
+        end
+    end
+end
+-- The picked words and questions whose annotation is no longer in the book. They accumulate when
+-- an annotation is removed somewhere this plugin does not see (KOReader's own highlight dialog):
+-- the key holds the annotation's datetime, so nothing can ever reach them again.
+-- Both tables come from the same sidecar as the annotations, so the notes the list was built from
+-- already say which entries are still reachable - nothing has to be read again. The live keys are
+-- taken from the book's whole list of notes (`notes`, every note of that book, unfiltered), not
+-- from what is on screen: a filter would call good entries left-overs.
+-- Returns the number of entries, and clears them when `clear` is set (returns how many it cleared).
+-- The whole list is walked once, not once per book: a whole-library list holds thousands of notes,
+-- and walking it again for every book of it made the page crawl. `notes` is the book's whole list,
+-- unfiltered, so a filter cannot make a good entry look left over.
+function NoteItemWidget.orphanReviewEntries(notes, clear)
+    if type(notes) ~= "table" then return 0 end
+    local live = {}
+    local books, order, sample = {}, {}, {}
+    for _i, note in ipairs(notes) do
+        local book_path = note and note.book_path
+        if book_path then
+            if not books[book_path] then
+                books[book_path] = true
+                table.insert(order, book_path)
+                sample[book_path] = note
+            end
+            local key = NoteItemWidget.clozeKeyFor(note)
+            if key then live[book_path .. "\0" .. key] = true end
+        end
+    end
+    local found, removed = 0, 0
+    for _i, book_path in ipairs(order) do
+        -- one note of this book carries its sidecar's two tables
+        for _j, pair in ipairs({
+            { store = sample[book_path].book_review_cloze, key = NoteItemWidget.CLOZE_KEY },
+            { store = sample[book_path].book_review_question, key = NoteItemWidget.QUESTION_KEY },
+        }) do
+            local store = pair.store
+            if type(store) == "table" then
+                local dropped = false
+                for key in pairs(store) do
+                    if not live[book_path .. "\0" .. key] then
+                        found = found + 1
+                        if clear then store[key] = nil; dropped = true; removed = removed + 1 end
+                    end
+                end
+                if dropped then
+                    Core.writeBookSetting(book_path, pair.key, next(store) and store or nil)
+                end
+            end
+        end
+    end
+    if clear then return found, removed end
+    return found
+end
+-- One entry of the review tables, as stored: { when = "2026-12-02 09:30:00", val = <the value> }.
+-- `when` is when the reader last edited it, which is what lets two devices' copies of the same
+-- annotation be compared when they are merged (the key of an entry, "datetime|position", is the
+-- annotation's own creation time and says nothing about the edit). Older versions stored the bare
+-- value: still read, and it counts as older than anything with a `when`.
+-- Table (cloze words) and string (question) values both go through these.
+function NoteItemWidget.reviewEntryValue(entry)
+    if type(entry) == "table" and entry.val ~= nil then return entry.val end
+    if type(entry) == "table" and type(entry.when) == "string" then return nil end
+    return entry -- an entry written before the timestamp existed
+end
+function NoteItemWidget.reviewEntryWhen(entry)
+    if type(entry) == "table" and type(entry.when) == "string" then return entry.when end
+    return "" -- no timestamp: older than any entry that has one
+end
+function NoteItemWidget.reviewEntry(value)
+    return { when = Core.nowStamp(), val = value }
 end
 -- The phrases picked for this note, or nil when there are none (the whole line is covered then).
 -- The note object carries its own copy while the list is open (`_av_cloze`), which is what the row
@@ -80,21 +193,25 @@ function NoteItemWidget.clozePhrases(note)
     if not note then return nil end
     local own = note._av_cloze
     if type(own) == "table" and #own > 0 then return own end
-    local book = note.book_path and NoteItemWidget.clozeStore()[note.book_path]
-    if type(book) ~= "table" then return nil end
-    local list = book[NoteItemWidget.clozeKeyFor(note)]
+    if own == false then return nil end -- looked for already, none there
+    local book = NoteItemWidget.clozeStore(note)
+    local list = NoteItemWidget.reviewEntryValue(book[NoteItemWidget.clozeKeyFor(note)])
     if type(list) == "table" and #list > 0 then
         note._av_cloze = list -- remembered on the note for the rows drawn from it
         return list
     end
     local stamp = tostring(note.datetime or "")
-    if stamp == "" then return nil end
-    for key, value in pairs(book) do
-        if type(value) == "table" and #value > 0 and type(key) == "string" and key:sub(1, #stamp) == stamp then
-            note._av_cloze = value
-            return value
+    if stamp == "" then note._av_cloze = false return nil end
+    for key, entry in pairs(book) do
+        if type(key) == "string" and key:sub(1, #stamp) == stamp then
+            local value = NoteItemWidget.reviewEntryValue(entry)
+            if type(value) == "table" and #value > 0 then
+                note._av_cloze = value
+                return value
+            end
         end
     end
+    note._av_cloze = false -- looked for, none there: not looked again for this note
     return nil
 end
 function NoteItemWidget.setClozePhrases(note, phrases)
@@ -104,33 +221,26 @@ function NoteItemWidget.setClozePhrases(note, phrases)
     note._av_cloze = (phrases and #phrases > 0) and phrases or nil
     NoteItemWidget._cloze_notes[note] = note._av_cloze and true or nil
     if not note.book_path then return end
-    local store = NoteItemWidget.clozeStore()
+    local book = NoteItemWidget.clozeStore(note)
     local key = NoteItemWidget.clozeKeyFor(note)
-    local book = store[note.book_path]
-    if type(book) ~= "table" then book = {} store[note.book_path] = book end
     if phrases and #phrases > 0 then
-        book[key] = phrases
+        book[key] = NoteItemWidget.reviewEntry(phrases)
     else
         book[key] = nil
-        if next(book) == nil then store[note.book_path] = nil end
     end
-    if next(store) == nil then
-        Core.G:delSetting(NoteItemWidget.CLOZE_KEY)
-    else
-        Core.G:saveSetting(NoteItemWidget.CLOZE_KEY, store)
-    end
-    Core.G:flush() -- saveSetting only changes memory; without this the pick is lost
+    Core.writeBookSetting(note.book_path, NoteItemWidget.CLOZE_KEY, next(book) and book or nil)
+    NoteItemWidget.forgetReviewSetting(note.book_path)
 end
 -- Question cover: one question written for a whole annotation. In review mode the annotation's
 -- text is replaced by its question (in bold) instead of an empty colour bar, so the reader has
 -- something to answer; a tap swaps between the question and the text, and back.
--- Kept like the picked words: { [book_path] = { [annotation key] = "question" } }, on the settings
--- file. When an annotation has both, the question wins (its whole text is replaced anyway).
+-- Kept like the picked words: { [annotation key] = { when, val = "question" } }, in the book's own
+-- settings. When an annotation has both, the question wins (its whole text is replaced anyway).
 NoteItemWidget.QUESTION_KEY = "annotationsviewer_question"
-function NoteItemWidget.questionStore()
-    local v = Core.G:readSetting(NoteItemWidget.QUESTION_KEY)
-    if type(v) ~= "table" then return {} end
-    return v
+function NoteItemWidget.questionStore(note)
+    if note and note.book_review_question ~= nil then return note.book_review_question or {} end
+    if not note then return {} end
+    return NoteItemWidget.reviewSettingFor(note.book_path, NoteItemWidget.QUESTION_KEY)
 end
 -- The question written for this note, or nil. Same lookup as the picked words: the copy on the
 -- note first, then the exact key, then an entry starting with the note's datetime.
@@ -138,21 +248,25 @@ function NoteItemWidget.noteQuestion(note)
     if not note then return nil end
     local own = note._av_question
     if type(own) == "string" and own ~= "" then return own end
-    local book = note.book_path and NoteItemWidget.questionStore()[note.book_path]
-    if type(book) ~= "table" then return nil end
-    local q = book[NoteItemWidget.clozeKeyFor(note)]
+    if own == false then return nil end -- looked for already, none there
+    local book = NoteItemWidget.questionStore(note)
+    local q = NoteItemWidget.reviewEntryValue(book[NoteItemWidget.clozeKeyFor(note)])
     if type(q) == "string" and q ~= "" then
         note._av_question = q
         return q
     end
     local stamp = tostring(note.datetime or "")
-    if stamp == "" then return nil end
-    for key, value in pairs(book) do
-        if type(value) == "string" and value ~= "" and type(key) == "string" and key:sub(1, #stamp) == stamp then
-            note._av_question = value
-            return value
+    if stamp == "" then note._av_question = false return nil end
+    for key, entry in pairs(book) do
+        if type(key) == "string" and key:sub(1, #stamp) == stamp then
+            local value = NoteItemWidget.reviewEntryValue(entry)
+            if type(value) == "string" and value ~= "" then
+                note._av_question = value
+                return value
+            end
         end
     end
+    note._av_question = false -- looked for, none there
     return nil
 end
 function NoteItemWidget.setNoteQuestion(note, question)
@@ -161,22 +275,15 @@ function NoteItemWidget.setNoteQuestion(note, question)
     note._av_question = (question ~= "") and question or nil
     NoteItemWidget._cloze_notes[note] = note._av_cloze or note._av_question or nil
     if not note.book_path then return end
-    local store = NoteItemWidget.questionStore()
+    local book = NoteItemWidget.questionStore(note)
     local key = NoteItemWidget.clozeKeyFor(note)
-    local book = store[note.book_path]
-    if type(book) ~= "table" then book = {} store[note.book_path] = book end
     if question ~= "" then
-        book[key] = question
+        book[key] = NoteItemWidget.reviewEntry(question)
     else
         book[key] = nil
-        if next(book) == nil then store[note.book_path] = nil end
     end
-    if next(store) == nil then
-        Core.G:delSetting(NoteItemWidget.QUESTION_KEY)
-    else
-        Core.G:saveSetting(NoteItemWidget.QUESTION_KEY, store)
-    end
-    Core.G:flush()
+    Core.writeBookSetting(note.book_path, NoteItemWidget.QUESTION_KEY, next(book) and book or nil)
+    NoteItemWidget.forgetReviewSetting(note.book_path)
 end
 -- Whether this note has a question that review mode can show as the question.
 function NoteItemWidget.questionFor(note)
@@ -194,57 +301,68 @@ end
 -- is whatever the filters leave (a book filter, a search ...). Returns true when anything went.
 function NoteItemWidget.clearClozeFor(notes, what)
     local went = false
-    local cloze_store = NoteItemWidget.clozeStore()
-    local q_store = NoteItemWidget.questionStore()
+    -- one book at a time: each keeps its own picked words and questions
+    local by_book, order = {}, {}
     for _i, note in ipairs(notes or {}) do
-        local book = note.book_path
-        local key = book and NoteItemWidget.clozeKeyFor(note)
-        if book and key then
-            if what ~= "question" and type(cloze_store[book]) == "table" and cloze_store[book][key] then
-                cloze_store[book][key] = nil
-                if next(cloze_store[book]) == nil then cloze_store[book] = nil end
-                went = true
-            end
-            if what ~= "cloze" and type(q_store[book]) == "table" and q_store[book][key] then
-                q_store[book][key] = nil
-                if next(q_store[book]) == nil then q_store[book] = nil end
-                went = true
-            end
+        if note.book_path then
+            if not by_book[note.book_path] then by_book[note.book_path] = {}; table.insert(order, note.book_path) end
+            table.insert(by_book[note.book_path], note)
         end
         if what ~= "question" then note._av_cloze = nil end
         if what ~= "cloze" then note._av_question = nil end
     end
-    if what ~= "question" then
-        if next(cloze_store) == nil then
-            Core.G:delSetting(NoteItemWidget.CLOZE_KEY)
-        else
-            Core.G:saveSetting(NoteItemWidget.CLOZE_KEY, cloze_store)
+    for _i, book_path in ipairs(order) do
+        local book_notes = by_book[book_path]
+        local cloze_store = (what ~= "question") and NoteItemWidget.clozeStore(book_notes[1]) or nil
+        local q_store = (what ~= "cloze") and NoteItemWidget.questionStore(book_notes[1]) or nil
+        local cloze_went, q_went = false, false
+        for _j, note in ipairs(book_notes) do
+            local key = NoteItemWidget.clozeKeyFor(note)
+            if key then
+                if cloze_store and cloze_store[key] then cloze_store[key] = nil; cloze_went = true end
+                if q_store and q_store[key] then q_store[key] = nil; q_went = true end
+            end
         end
-    end
-    if what ~= "cloze" then
-        if next(q_store) == nil then
-            Core.G:delSetting(NoteItemWidget.QUESTION_KEY)
-        else
-            Core.G:saveSetting(NoteItemWidget.QUESTION_KEY, q_store)
+        if cloze_went then
+            Core.writeBookSetting(book_path, NoteItemWidget.CLOZE_KEY, next(cloze_store) and cloze_store or nil)
+            went = true
         end
+        if q_went then
+            Core.writeBookSetting(book_path, NoteItemWidget.QUESTION_KEY, next(q_store) and q_store or nil)
+            went = true
+        end
+        if cloze_went or q_went then NoteItemWidget.forgetReviewSetting(book_path) end
     end
-    Core.G:flush()
     return went
 end
 -- How many of `notes` have picked words / a question (what the two "Remove all" rows say).
+-- Read from the copy each note already carries (book_review_cloze / book_review_question, taken
+-- from the sidecar the list was built from): asking the book for its settings per note, or even
+-- per book, meant opening sidecars again for a list that has them all in memory already.
 function NoteItemWidget.countClozeFor(notes, what)
     local n = 0
     for _i, note in ipairs(notes or {}) do
         local hit = false
-        if what ~= "question" and NoteItemWidget.clozePhrases(note) then hit = true end
-        if not hit and what ~= "cloze" and NoteItemWidget.noteQuestion(note) then hit = true end
+        local key = NoteItemWidget.clozeKeyFor(note)
+        local carried = note.book_review_cloze ~= nil or note.book_review_question ~= nil
+        if key and carried then
+            if what ~= "question" and type(note.book_review_cloze) == "table" then
+                local value = NoteItemWidget.reviewEntryValue(note.book_review_cloze[key])
+                if type(value) == "table" and #value > 0 then hit = true end
+            end
+            if not hit and what ~= "cloze" and type(note.book_review_question) == "table" then
+                local value = NoteItemWidget.reviewEntryValue(note.book_review_question[key])
+                if type(value) == "string" and value ~= "" then hit = true end
+            end
+        elseif key then
+            -- a note without the carried copy (shown on its own, outside a list)
+            if what ~= "question" and NoteItemWidget.clozePhrases(note) then hit = true end
+            if not hit and what ~= "cloze" and NoteItemWidget.noteQuestion(note) then hit = true end
+        end
         if hit then n = n + 1 end
     end
     return n
 end
--- Anything picked or asked at all, in any book (for the Settings page while no list is open).
-function NoteItemWidget.hasAnyCloze() return next(NoteItemWidget.clozeStore()) ~= nil end
-function NoteItemWidget.hasAnyQuestion() return next(NoteItemWidget.questionStore()) ~= nil end
 -- [byte] = true for every byte of `text` that one of the picked phrases covers, or nil when none
 -- of them occurs. Worked out on the whole highlight (not on a drawn line), so a phrase that wraps
 -- across two lines is still found.
