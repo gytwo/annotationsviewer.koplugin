@@ -1669,10 +1669,10 @@ function NotesListWidget:updateTocPage()
     local raw, ui = Core.getOpenBookToc()
     raw = raw or {}
     Core.tocIndex(raw)
-    if ui and ui.doc_settings then self._toc_settings = ui.doc_settings end
     -- Entering the Contents tab resets the folding: everything folded, only the way down to the
     -- chapter being read open. Done once per visit (setNotesPresence clears the flag), so folding
-    -- while the tab is showing stays as the reader left it.
+    -- while the tab is showing stays as the reader left it. Nothing is saved: the tab starts folded
+    -- every time it is entered, so what was folded last time would never be seen again.
     local current = Core.currentTocIndex(ui)
     if not self._toc_seeded then
         self._toc_seeded = true
@@ -1680,11 +1680,6 @@ function NotesListWidget:updateTocPage()
         for _i, idx in ipairs(Core.tocOpenPath(raw, current)) do
             local item = raw[idx]
             if item and item.has_children then self._toc_expanded[Core.tocKey(item, idx)] = true end
-        end
-        -- the reset is what the tab shows from now on, so it is what is remembered for the book
-        if self._toc_settings then
-            pcall(self._toc_settings.saveSetting, self._toc_settings,
-                "annotationsviewer_toc_expanded", self._toc_expanded)
         end
     end
     local expanded = self._toc_expanded or {}
@@ -1824,13 +1819,13 @@ end
 -- Fold / unfold one row of the contents and redraw. The reader's choice is remembered as true
 -- (open) or false (folded), which is what lets the next drawing tell it from "not touched yet":
 -- those start folded, except the way down to the chapter being read.
+-- Fold / unfold one row of the contents and redraw. Kept for this visit of the tab only (see
+-- updateTocPage): the tab opens folded to the current chapter every time, so there is nothing to
+-- remember for the next one.
 function NotesListWidget:toggleTocNode(key, is_open_now)
     if not key then return end
     self._toc_expanded = self._toc_expanded or {}
     self._toc_expanded[key] = not is_open_now
-    if self._toc_settings then
-        pcall(self._toc_settings.saveSetting, self._toc_settings, "annotationsviewer_toc_expanded", self._toc_expanded)
-    end
     -- Folding changes how many pages there are, but the page being read is kept (only pulled back
     -- inside the new range): jumping to the first page would lose the reader's place.
     self:updateTocPage()
