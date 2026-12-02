@@ -577,6 +577,24 @@ function SS:changed()
     self.list:refresh()
     self:rebuild()
 end
+-- "Left-overs of deleted annotations": count what no annotation can reach any more, clear it and
+-- say what was found.
+function SS:removeOrphanEntries(notes)
+    local NoteItemWidget = require("noteitem")
+    local total, removed = NoteItemWidget.orphanReviewEntries(notes, true)
+    total, removed = total or 0, removed or 0
+    local InfoMessage = require("ui/widget/infomessage")
+    local text
+    if total == 0 then
+        text = _("Nothing was left behind: every picked word and question belongs to an annotation that is still in its book.")
+    elseif removed == total then
+        text = total == 1 and _("Removed 1 left-over.") or string.format(_("Removed %d left-overs."), total)
+    else
+        text = string.format(_("Removed %1 of %2 left-overs."), removed, total)
+    end
+    UIManager:show(InfoMessage:new{ text = text })
+    self:changed()
+end
 function SS:onClose()
     UIManager:close(self, "flashui")
     -- a sub page: the Settings page under it redraws with the new values
@@ -892,6 +910,26 @@ function SS:build()
                     or _("None in this list"),
                 VerticalGroup:new{ align = "right", link, underline },
                 n > 0 and function() NoteItemWidget.clearClozeFor(notes, "cloze"); self:changed() end or nil))
+        end
+        add(rowLine())
+        -- Left-overs: picked words and questions filed under an annotation that is no longer in the
+        -- book (removed from KOReader's own highlight dialog, which this plugin does not see). The
+        -- key holds the annotation's datetime, so nothing can ever read them again - they are only
+        -- dead weight in the book's settings. Worked out from the notes the list was built from,
+        -- with no file read.
+        do
+            local notes = (self.list and (self.list.notes_list or {})) or {}
+            local n = #notes > 0 and NoteItemWidget.orphanReviewEntries(notes) or 0
+            local link = TextWidget:new{ text = _("Remove all"), face = face15,
+                fgcolor = n > 0 and BlitBuffer.COLOR_BLACK or MUTED }
+            local underline = LineWidget:new{ dimen = Geom:new{ w = link:getSize().w, h = Size.line.medium },
+                background = n > 0 and BlitBuffer.COLOR_BLACK or MUTED }
+            add(row(_("Left-overs of deleted annotations"),
+                #notes == 0 and _("Open the list of a book to check")
+                    or (n > 0 and (n == 1 and _("1 entry") or string.format(_("%d entries"), n))
+                        or _("None")),
+                VerticalGroup:new{ align = "right", link, underline },
+                n > 0 and function() self:removeOrphanEntries(notes) end or nil))
         end
         add(rowLine())
         add(sectionBar(_("MODE")))
