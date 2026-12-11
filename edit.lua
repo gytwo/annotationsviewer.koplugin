@@ -175,74 +175,67 @@ local function cleanHighlightTextForDialog(text)
     end
     return t
 end
--- Custom cover: what review mode should cover in this highlight. Each place is added on its own:
--- the field shows the whole highlight, the reader deletes what should stay readable and taps
--- "Add", which saves that phrase straight away (no separate Save needed) and puts the whole
--- highlight back in the field for the next one. "Reselect" puts the highlight back when the field
--- was cut too far. (An empty line as a separator does not work: the on-screen keyboard's Enter
--- saves and closes the dialog.)
--- A phrase is kept exactly as it was left: its own punctuation is part of what was picked, and
--- splitting on commas would cut it, and could break a multi-byte character.
+-- Custom cover: what review mode should cover in this highlight. The field holds the
+-- highlight as it was, and the reader puts [square brackets] round each word or phrase
+-- to cover -- the same way Ink Away marks the words to hide on a card, so one way of
+-- doing it serves both. Every bracketed run is a phrase; what is not bracketed stays
+-- readable.
 function View:editCloze(note, on_done)
     if not note or not note.book_path then return end
     local InputDialog = require("ui/widget/inputdialog")
     local highlight = note.highlighted_text or ""
-    local picked = {}
-    for _i, w in ipairs(NoteItemWidget.clozePhrases(note) or {}) do table.insert(picked, w) end
-    local dialog
-    local function clean(text)
-        return (tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+    -- The phrases in `text`: the runs between [square brackets]. Brackets round
+    -- nothing are dropped, and a run is kept exactly as it was written.
+    local function phrasesOf(text)
+        local out = {}
+        for inner in tostring(text or ""):gmatch("%[([^%[%]]*)%]") do
+            local phrase = inner:gsub("^%s+", ""):gsub("%s+$", "")
+            if phrase ~= "" then table.insert(out, phrase) end
+        end
+        return out
     end
-    -- every add writes the list out at once, so the pick is kept even if the reader leaves the
-    -- dialog with the keyboard's Back instead of a button
-    local function store()
-        NoteItemWidget.setClozePhrases(note, #picked > 0 and picked or nil)
-    end
-    local function add(text)
-        local phrase = clean(text)
-        if phrase == "" then return end
-        for _i, w in ipairs(picked) do if w == phrase then
-            dialog:setInputText(highlight) -- already there: just get ready for the next one
-            return
-        end end
-        table.insert(picked, phrase)
-        store()
-        if on_done then on_done() end
-        -- back to the whole highlight, ready for the next one
-        dialog:setInputText(highlight)
-        UIManager:show(InfoMessage:new{ text = _("Added:") .. " " .. phrase, timeout = 1 })
-    end
-    local buttons = {
-        {
-            { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
-            { text = _("Save"), is_enter_default = true, callback = function()
-                -- whatever is still in the field is added too, so "Add" is optional
-                local phrase = clean(dialog:getInputText())
-                local seen = false
-                for _i, w in ipairs(picked) do if w == phrase then seen = true break end end
-                -- only when it is not the untouched whole highlight (that means "nothing added")
-                if phrase ~= "" and not seen and phrase ~= clean(highlight) then
-                    table.insert(picked, phrase)
+    -- The highlight with its saved phrases bracketed again, to keep editing it: each
+    -- phrase is looked for from the end of the last one, so a phrase is bracketed once
+    -- and none already inside brackets is bracketed twice.
+    local function marked(phrases)
+        if not phrases or #phrases == 0 then return highlight end
+        local sorted = {}
+        for _i, ph in ipairs(phrases) do sorted[#sorted + 1] = ph end
+        local out, from = {}, 1
+        while true do
+            local best, best_at
+            for _i, ph in ipairs(sorted) do
+                local at = highlight:find(ph, from, true)
+                if at and (not best_at or at < best_at or (at == best_at and #ph > #best)) then
+                    best, best_at = ph, at
                 end
-                store()
-                UIManager:close(dialog)
-                if on_done then on_done() end
-            end },
-        },
-        {
-            { text = _("Reselect"), callback = function()
-                dialog:setInputText(highlight)
-            end },
-            { text = _("Add"), callback = function() add(dialog:getInputText()) end },
-        },
-    }
+            end
+            if not best then break end
+            out[#out + 1] = highlight:sub(from, best_at - 1)
+            out[#out + 1] = "[" .. best .. "]"
+            from = best_at + #best
+        end
+        out[#out + 1] = highlight:sub(from)
+        return table.concat(out)
+    end
+    local dialog
+    local function save()
+        local typed = dialog:getInputText()
+        local phrases = phrasesOf(typed)
+        NoteItemWidget.setClozePhrases(note, #phrases > 0 and phrases or nil)
+        UIManager:close(dialog)
+        if on_done then on_done() end
+    end
     dialog = InputDialog:new{
         title = _("Custom cover: words to cover"),
-        description = _("Delete everything that should stay readable, then tap Add; each one is saved at once."),
-        input = highlight,
+        description = _("Put [square brackets] round each word or phrase to cover. Each one is a gap; the rest stays readable."),
+        input = marked(NoteItemWidget.clozePhrases(note)),
         input_type = "text",
         text_height = Screen:scaleBySize(140),
-        buttons = buttons,
+        buttons = { {
+            { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+            { text = _("Save"), is_enter_default = true, callback = save },
+        } },
     }
     NotesListWidget.showDialog(dialog)
     dialog:onShowKeyboard()
