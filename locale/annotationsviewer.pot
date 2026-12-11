@@ -14,13 +14,41 @@ msgstr ""
 msgid "Annotations Viewer"
 msgstr ""
 
+#: noteslist.lua:3024
+msgid "Ink Away could not make the cards."
+msgstr ""
+
+#: noteslist.lua
+msgid "Question"
+msgstr ""
+
 #: _meta.lua:5
 msgid ""
 "View all your notes and highlights from all books in a unified interface."
 msgstr ""
 
+#: noteslist.lua:3012
+msgid "Ink Away is not installed."
+msgstr ""
+
+#: noteslist.lua:3049
+msgid "Make %d cards, in which deck?"
+msgstr ""
+
+#: noteslist.lua:3049
+msgid "Make 1 card, in which deck?"
+msgstr ""
+
+#: main.lua:2256
+msgid "Make Ink Away cards"
+msgstr ""
+
 #: main.lua:176
 msgid "Newest First"
+msgstr ""
+
+#: noteslist.lua:3017
+msgid "Nothing to turn into cards."
 msgstr ""
 
 #: main.lua:177
@@ -1789,4 +1817,12 @@ msgstr ""
 msgid "Removed %d left-overs."
 msgstr ""
 msgid "Removed %1 of %2 left-overs."
+msgstr ""
+
+#: edit.lua
+msgid "Custom cover: words to cover"
+msgstr ""
+
+#: edit.lua
+msgid "Put [square brackets] round each word or phrase to cover. Each one is a gap; the rest stays readable."
 msgstr ""

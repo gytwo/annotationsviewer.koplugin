@@ -2956,6 +2956,49 @@ function Core.Export.allBookmarks(notes)
     end
     return true
 end
+-- Is Ink Away installed and on? Its files sit on the device even when the plugin is
+-- off, so looking for its module alone would find them either way, and the list would
+-- offer cards that cannot be made. KOReader's registry of loaded plugins says which
+-- are on (found wherever they are installed); the folders are tried after it, for a
+-- setup whose registry cannot be read.
+local function inkAwayEnabled()
+    local seen, listed = false, false
+    pcall(function()
+        local PluginLoader = require("pluginloader")
+        local groups = { PluginLoader.enabled_plugins }
+        for _, group in ipairs(groups) do
+            if type(group) == "table" then
+                listed = true
+                for _, p in ipairs(group) do
+                    local path = type(p) == "table" and p.path
+                    if type(path) == "string" and path:lower():find("ink%-away%.koplugin") then
+                        seen = true
+                        return
+                    end
+                end
+            end
+        end
+    end)
+    if seen then return true end
+    -- (the registry was there and the plugin was not in it: it is off)
+    if listed then return false end
+    -- (no registry to ask: a folder beside this one)
+    local dir = (debug.getinfo(1, "S").source or ""):match("^@(.*/)[^/]*$")
+    local f = dir and io.open(dir .. "../ink-away.koplugin/main.lua", "r")
+    if f then f:close(); return true end
+    return false
+end
+
+-- Ink Away, when it is installed and on: the module that makes the cards. Without it
+-- there is nothing to call and the list says nothing about cards.
+function NotesListWidget.inkAway()
+    if not inkAwayEnabled() then return nil end
+    local ok, FromNotes = pcall(require, "ink/cards/fromnotes")
+    if not (ok and type(FromNotes) == "table" and type(FromNotes.make) == "function"
+            and type(FromNotes.ask) == "function") then return nil end
+    return FromNotes
+end
+
 -- Writes the annotations currently in the list (with the active filter and sort order) to files
 -- with the Core.Export page's options.
 function NotesListWidget:exportList()
@@ -2971,6 +3014,84 @@ function NotesListWidget:exportList()
     end
     NotesListWidget.States.exported(#notes, path, Core.Export.allBookmarks(notes), n_files)
 end
+-- A book's checksum as KOReader keeps it, or nil: what says a book opened is the
+-- same one a card was made from.
+local function md5Of(book_path)
+    if type(book_path) ~= "string" or book_path == "" then return nil end
+    local ok, sum = pcall(function()
+        local ds = Core.bookSettings(book_path)
+        return ds and ds:readSetting("partial_md5_checksum") or nil
+    end)
+    return ok and sum or nil
+end
+
+-- The list's annotations as entries for Ink Away (see ink/cards/fromnotes.lua):
+-- the passage, the note under it, the question written for it, the words it
+-- picked, where it is from, and the annotation itself. `key` names it, so the way
+-- it becomes a card is remembered from one visit to the next. `decided` says the
+-- annotation already carries how its card is made; one without (a bare highlight)
+-- is the only kind that has to be asked about.
+function NotesListWidget:inkAwayEntries()
+    local out = {}
+    for _i, note in ipairs(self.filtered_notes or {}) do
+        if not note.bookmark then
+            local phrases = NoteItemWidget.clozePhrases(note)
+            out[#out + 1] = {
+                -- (`note` is the annotation's own note in what Ink Away is given; the
+                -- whole annotation goes under another name so the two do not clash)
+                annotation = note,
+                key = NoteItemWidget.clozeKeyFor(note) or tostring(note.highlighted_text or _i),
+                passage = note.highlighted_text or "",
+                -- (what Ink Away reads: the note under the passage, the question written
+                -- for it, the words picked; and note_text, this list's own name for the
+                -- note, kept for what reads an entry here)
+                note = note.user_note or "",
+                note_text = note.user_note or "",
+                question = NoteItemWidget.noteQuestion(note) or "",
+                -- (words picked for a cover: the card hides them, on both sides)
+                phrases = phrases,
+                hide = phrases ~= nil,
+                decided = ((note.user_note or "") ~= "") or NoteItemWidget.noteQuestion(note) ~= nil
+                    or phrases ~= nil,
+                label = note.book_title,
+                -- (where it is in the book, for the card to be tapped back to: the
+                -- position the reader jumps to, and the book's checksum, so a book
+                -- opened for the card is known to be the one it came from. The page and
+                -- the chapter are Ink Away's to work out from the position -- see
+                -- Book:notesInfo and BoardBook:passageLabel -- so none are sent.)
+                src = { kind = "book", file = note.book_path, title = note.book_title,
+                    authors = note.book_authors,
+                    md5 = md5Of(note.book_path),
+                    pos0 = note.pos0, pos1 = note.pos1 },
+            }
+        end
+    end
+    return out
+end
+
+-- Hands the list's annotations to Ink Away, which settles the whole run itself: what
+-- it already has a card of (asked one at a time: replace or keep), how a bare highlight
+-- is made (its own sheet), which deck, and the writing. So the order of the questions
+-- is Ink Away's to keep, not this list's.
+function NotesListWidget:makeInkAwayCards()
+    local FromNotes = NotesListWidget.inkAway()
+    if not FromNotes then
+        NotesListWidget.showDialog(InfoMessage:new{ text = _("Ink Away is not installed.") })
+        return
+    end
+    local entries = self:inkAwayEntries()
+    if #entries == 0 then
+        NotesListWidget.showDialog(InfoMessage:new{ text = _("Nothing to turn into cards.") })
+        return
+    end
+    local n = #entries
+    local ok, why = pcall(FromNotes.make, entries, nil,
+        n == 1 and _("Make 1 card, in which deck?") or string.format(_("Make %d cards, in which deck?"), n))
+    if not ok then
+        NotesListWidget.showDialog(InfoMessage:new{ text = _("Ink Away could not make the cards.") .. "\n" .. tostring(why) })
+    end
+end
+
 -- the old name (kept for anything that still calls it)
 function NotesListWidget:exportToMarkdown() self:exportList() end
 -- Copies the same text onto the clipboard (all books in one, also with a file per book).

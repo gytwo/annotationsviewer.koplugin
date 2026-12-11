@@ -2251,6 +2251,13 @@ function Core.States.menu(list)
     if #items > 0 then table.insert(items, "line") end -- (no line at the top of the one-book menu)
     table.insert(items, { icon = "move.up", label = _("Export"), chevron = true,
         value = string.format(_("%d shown"), #(list.filtered_notes or {})), cb = function() list:showExportPage() end })
+    -- (only when Ink Away is there: its decks are what the cards go into)
+    if list.inkAway and list.inkAway() then
+        table.insert(items, { icon = "addcard", file = pluginIcon("addcard"),
+            label = _("Make Ink Away cards"),
+            value = string.format(_("%d shown"), #(list.filtered_notes or {})),
+            cb = function() list:makeInkAwayCards() end })
+    end
     table.insert(items, { icon = "cre.render.reload", label = _("Reload annotations"),
         cb = function() list.viewer:reloadAnnotations(list) end })
     table.insert(items, "line")

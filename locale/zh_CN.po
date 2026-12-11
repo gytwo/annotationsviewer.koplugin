@@ -19,14 +19,38 @@ msgstr ""
 msgid "Annotations Viewer"
 msgstr "标注查看器"
 
+#: noteslist.lua:3024
+msgid "Ink Away could not make the cards."
+msgstr "Ink Away 没能制作卡片。"
+
 #: _meta.lua:5
 msgid ""
 "View all your notes and highlights from all books in a unified interface."
 msgstr "在统一界面中查看所有书籍的笔记与高亮。"
 
+#: noteslist.lua:3012
+msgid "Ink Away is not installed."
+msgstr "未安装 Ink Away。"
+
+#: noteslist.lua:3049
+msgid "Make %d cards, in which deck?"
+msgstr "制作 %d 张卡片，放进哪个卡组？"
+
+#: noteslist.lua:3049
+msgid "Make 1 card, in which deck?"
+msgstr "制作 1 张卡片，放进哪个卡组？"
+
+#: main.lua:2256
+msgid "Make Ink Away cards"
+msgstr "制作 Ink Away 卡片"
+
 #: main.lua:176
 msgid "Newest First"
 msgstr "最新优先"
+
+#: noteslist.lua:3017
+msgid "Nothing to turn into cards."
+msgstr "没有可制作成卡片的内容。"
 
 #: main.lua:177
 msgid "Oldest First"
@@ -1869,9 +1893,6 @@ msgstr "选择要遮盖的文字…"
 msgid "Reselect"
 msgstr "重新选择"
 
-msgid "Delete everything that should stay readable, then tap Add; each one is saved at once."
-msgstr "删掉不想遮盖的部分，然后点“添加”，每添加一个就会立即保存。"
-
 msgid "CUSTOM COVER"
 msgstr "自定义遮盖"
 
@@ -1882,7 +1903,7 @@ msgid "Custom cover: none, the whole highlight is covered"
 msgstr "自定义遮盖：未设置，遮盖整条高亮"
 
 msgid "Custom cover: words to cover"
-msgstr "自定义遮盖：要遮盖的文字"
+msgstr "自定义遮盖：要遮的词"
 
 msgid "Choose words…"
 msgstr "选择文字…"
@@ -2388,3 +2409,7 @@ msgid "Removed %d left-overs."
 msgstr "已移除 %d 条残留。"
 msgid "Removed %1 of %2 left-overs."
 msgstr "已移除 %1 条残留，共 %2 条。"
+
+#: edit.lua
+msgid "Put [square brackets] round each word or phrase to cover. Each one is a gap; the rest stays readable."
+msgstr "在要遮的每个词或短语两边加 [方括号]；每处是一个空，其余保持可读。"
