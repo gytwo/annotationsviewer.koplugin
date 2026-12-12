@@ -1473,15 +1473,9 @@ function NotesListWidget:buildHeader()
     table.insert(right, newHeaderButton("appbar.search", function() self:showSearchDialog() end, self))
     do -- Review mode: one tap covers every annotation's text (tap a row to reveal it)
         local rbtn = newHeaderButton("appbar.plus", function() self:toggleReviewMode() end, self,
-            pluginIcon("appbar.review"))
-        if self.review_on then
-            -- on: black dot in the corner, so the state is visible at a glance on e-ink
-            local d = Screen:scaleBySize(12)
-            local dot = Pill:new{ width = d, height = d, fill = BlitBuffer.COLOR_BLACK, border = 0 }
-            local rs = rbtn:getSize()
-            dot.overlap_offset = { rs.w - d - Screen:scaleBySize(5), Screen:scaleBySize(5) }
-            rbtn = OverlapGroup:new{ dimen = Geom:new{ w = rs.w, h = rs.h }, allow_mirroring = false, rbtn, dot }
-        end
+            -- the eye says which way it is: open while the annotations show as they are, closed
+            -- while review mode covers them, as the pick box is empty or ticked
+            pluginIcon(self.review_on and "review.closed" or "appbar.review"))
         table.insert(right, rbtn)
     end
     do -- Pick: choose the rows to export or turn into cards, one by one. The box says so
