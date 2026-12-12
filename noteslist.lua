@@ -4070,8 +4070,9 @@ end
         table.insert(rows, TextWidget:new{ text = empty, face = face14, fgcolor = COLORS.muted })
     end
 
-    local footer = Core.Page.footer(function() self:onClose() end, Core.Page.countText(#(self.list.filtered_notes or {}), self.list),
-        function() self:onDone() end, W)
+    local footer = Core.Page.footer(function() self:onClose() end,
+        Core.Page.countText(#(self.list.filtered_notes or {}), self.list), function() self:onDone() end, W,
+        { icons = Core.Page.listIcons(self.list), cancel_icon = { icon = "close" } })
 
     local avail = H - top:getSize().h - footer:getSize().h
     local body = Core.Page.paged(self, W, avail, rows, { left = P, any_direction = true })
@@ -4193,8 +4194,9 @@ function SortPicker:build()
         self:onClose()
         if self.list.filter_screen then self.list.filter_screen:onClose() end
     end, W)
-    local footer = Core.Page.footer(function() self:onClose() end, Core.Page.countText(#(self.list.filtered_notes or {}), self.list),
-        function() self:onDone() end, W)
+    local footer = Core.Page.footer(function() self:onClose() end,
+        Core.Page.countText(#(self.list.filtered_notes or {}), self.list), function() self:onDone() end, W,
+        { icons = Core.Page.listIcons(self.list), cancel_icon = { icon = "close" } })
     local avail = H - header:getSize().h - footer:getSize().h
     local body = Core.Page.paged(self, W, avail, rows, { left = P, any_direction = true })
     local frame = FrameContainer:new{ width = W, height = H, padding = 0, margin = 0, bordersize = 0, background = BlitBuffer.COLOR_WHITE,

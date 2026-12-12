@@ -481,8 +481,12 @@ function FilterScreen:build()
                 self:changed()
             end },
     }, true, nil, W)
-    local footer = Core.Page.footer(function() self:onClose() end, Core.Page.countText(#(list.filtered_notes or {}), list),
-        function() self:onDone() end, W)
+    -- What is done with what the filters leave can be done from here, on the list as
+    -- it stands: the export and the cards go straight on once this page is gone,
+    -- rather than the reader closing it, going back to the list and starting again.
+    local footer = Core.Page.footer(function() self:onClose() end,
+        Core.Page.countText(#(list.filtered_notes or {}), list), function() self:onDone() end, W,
+        { icons = Core.Page.listIcons(list), cancel_icon = { icon = "close" } })
 
     -- body scrolls when it doesn't fit (landscape, small screens)
     local avail = H - header:getSize().h - footer:getSize().h

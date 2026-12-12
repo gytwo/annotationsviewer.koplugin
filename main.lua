@@ -191,6 +191,7 @@ local SERIF_FONT = "NotoSerif-Regular.ttf"
 -- Icons shipped with the plugin (drawn in the style of KOReader's own mdlight set)
 local PLUGIN_DIR = (debug.getinfo(1, "S").source or ""):match("^@(.*/)[^/]*$") or "./"
 local function pluginIcon(name) return PLUGIN_DIR .. "icons/" .. name .. ".svg" end
+Core.PLUGIN_ICONS = pluginIcon   -- (for the pages that draw one, e.g. a footer button)
 local function getFaceOr(font_name, size, fallback)
     return (font_name and font_name ~= "" and Font:getFace(font_name, size))
         or Font:getFace(fallback, size) or Font:getFace("cfont", size)
@@ -1557,22 +1558,88 @@ function Core.Page.button(text, primary, width, callback)
         border_color = COLORS.ink, pad_x = 0, pad_y = 0,
         CenterContainer:new{ dimen = Geom:new{ w = width, h = Core.Page.BUTTON_H }, tw } }, callback = callback }
 end
-function Core.Page.footer(cancel_cb, primary_text, primary_cb, owner_width)
+-- The bottom bar. By default: line, then Cancel (1/3) and the main button (2/3),
+-- 48 high, same padding everywhere.
+--
+-- `o.icons` puts icons before those, for a page that can go straight on to what is
+-- done with what it shows: each { icon, file, label, cb }, the same shape a menu
+-- entry takes. `o.cancel_icon` draws Cancel as an icon too, so the row reads as
+-- icons and one wide word -- the main button takes what is left.
+function Core.Page.footer(cancel_cb, primary_text, primary_cb, owner_width, o)
     local W = owner_width or Screen:getWidth()
     local P = Screen:scaleBySize(24)
     local inner = W - P * 2
     local gap = Screen:scaleBySize(10)
-    local bw1 = math.floor((inner - gap) / 3)
+    local icons = (o and o.icons) or {}
+    local as_icon = o and o.cancel_icon
+    -- an icon is as wide as the button is high, so it reads as a key
+    local eh = Core.Page.BUTTON_H
+    local n_icon = #icons + (as_icon and 1 or 0)
+    local bw1 = as_icon and eh
+        or math.max(math.floor((inner - gap - #icons * (eh + gap)) / 3), Screen:scaleBySize(70))
+    local row = HorizontalGroup:new{ HorizontalSpan:new{ width = P } }
+    if as_icon then
+        table.insert(row, Core.Page.iconButton(as_icon.icon, as_icon.file, eh, cancel_cb))
+        table.insert(row, HorizontalSpan:new{ width = gap })
+    end
+    for _i, e in ipairs(icons) do
+        table.insert(row, Core.Page.iconButton(e.icon, e.file, eh, e.cb))
+        table.insert(row, HorizontalSpan:new{ width = gap })
+    end
+    if not as_icon then
+        table.insert(row, Core.Page.button(_("Cancel"), false, bw1, cancel_cb))
+        table.insert(row, HorizontalSpan:new{ width = gap })
+    end
+    table.insert(row, Core.Page.button(primary_text, true,
+        inner - gap * n_icon - n_icon * eh - bw1 - (as_icon and 0 or gap), primary_cb))
     return VerticalGroup:new{
         LineWidget:new{ dimen = Geom:new{ w = W, h = Size.line.thin }, background = COLORS.line },
         VerticalSpan:new{ width = Core.Page.FOOTER_TOP },
-        HorizontalGroup:new{ HorizontalSpan:new{ width = P },
-            Core.Page.button(_("Cancel"), false, bw1, cancel_cb),
-            HorizontalSpan:new{ width = gap },
-            Core.Page.button(primary_text, true, inner - gap - bw1, primary_cb) },
+        row,
         VerticalSpan:new{ width = Core.Page.FOOTER_BOTTOM },
     }
 end
+
+-- What a page that shows the list -- the filters, the sort, a picker -- can go on
+-- to: the export, and the cards when Ink Away is there, on the list as it stands.
+-- What is opened sits over the page it was asked for from, so closing it comes back
+-- there and the filters can be changed again -- the page under it is left alone.
+function Core.Page.listIcons(list)
+    local function go(open) return function()
+        UIManager:nextTick(open)
+    end end
+    -- (the same icon the list's own menu marks Export with)
+    local icons = { { icon = "export", file = Core.PLUGIN_ICONS("export"),
+        label = _("Export"), cb = go(function() list:showExportPage() end) } }
+    -- (only when Ink Away is there: its decks are what the cards go into)
+    if list.inkAway and list.inkAway() then
+        icons[#icons + 1] = { icon = "addcard", file = Core.PLUGIN_ICONS("addcard"),
+            label = _("Make Ink Away cards"), cb = go(function() list:makeInkAwayCards() end) }
+    end
+    return icons
+end
+
+-- A square icon button for the footer, outlined as Cancel is. `name` is one of
+-- KOReader's own icons (resources/icons), `file` one of the plugin's SVGs when it is
+-- there. Both go through IconWidget, which keeps the drawing's transparency: an image
+-- rendered through RenderImage and blitted as it is paints its transparent parts
+-- black, which is what an icon looks like when it is made that way.
+function Core.Page.iconButton(name, file, w, callback)
+    -- (20 of the 48 is the room round it: a key, not a picture)
+    local size = math.min(w, Core.Page.BUTTON_H) - Screen:scaleBySize(20)
+    local icon
+    if file and lfs.attributes(file, "mode") == "file" then
+        icon = IconWidget:new{ file = file, width = size, height = size }
+    else
+        icon = IconWidget:new{ icon = name, width = size, height = size }
+    end
+    return TapBox:new{ RoundedBox:new{ width = w, radius = Screen:scaleBySize(8),
+        fill = BlitBuffer.COLOR_WHITE, border = Size.border.button, border_color = COLORS.ink,
+        pad_x = 0, pad_y = 0,
+        CenterContainer:new{ dimen = Geom:new{ w = w, h = Core.Page.BUTTON_H }, icon } },
+        callback = callback }
+end
+
 -- Live sample of the list for the Text / Spacing pages: two real annotations drawn with the
 -- current settings, clipped to a fixed height so the page below does not move.
 Core.Page.PreviewClip = WidgetContainer:extend{ w = 0, h = 0 }
@@ -2249,7 +2316,7 @@ function Core.States.menu(list)
         value = list.review_on and _("On") or NotesListWidget.reviewStylesSummary(),
         cb = function() UIManager:show(NotesListWidget.SettingsScreen:new{ list = list, page = "review" }, "flashui") end })
     if #items > 0 then table.insert(items, "line") end -- (no line at the top of the one-book menu)
-    table.insert(items, { icon = "move.up", label = _("Export"), chevron = true,
+    table.insert(items, { icon = "export", file = pluginIcon("export"), label = _("Export"), chevron = true,
         value = string.format(_("%d shown"), #(list.filtered_notes or {})), cb = function() list:showExportPage() end })
     -- (only when Ink Away is there: its decks are what the cards go into)
     if list.inkAway and list.inkAway() then
