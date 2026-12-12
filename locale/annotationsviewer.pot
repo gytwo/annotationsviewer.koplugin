@@ -31,14 +31,6 @@ msgstr ""
 msgid "Ink Away is not installed."
 msgstr ""
 
-#: noteslist.lua:3049
-msgid "Make %d cards, in which deck?"
-msgstr ""
-
-#: noteslist.lua:3049
-msgid "Make 1 card, in which deck?"
-msgstr ""
-
 #: main.lua:2256
 msgid "Make Ink Away cards"
 msgstr ""
@@ -1825,4 +1817,8 @@ msgstr ""
 
 #: edit.lua
 msgid "Put [square brackets] round each word or phrase to cover. Each one is a gap; the rest stays readable."
+msgstr ""
+
+#: noteslist.lua
+msgid "Picked only"
 msgstr ""

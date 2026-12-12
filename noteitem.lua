@@ -363,6 +363,21 @@ function NoteItemWidget.countClozeFor(notes, what)
     end
     return n
 end
+-- Does an annotation sit in the chapters chosen? `only` names the chapters to keep, `hide` the
+-- ones to drop; both are sets of chapter titles (an annotation keeps the title of the chapter it
+-- sits in). The list's own filter turns on this, and so does picking, which asks the same question
+-- of a row without hiding the others.
+function NoteItemWidget.chapterMatches(note, only, hide)
+    local chapter = note and note.chapter
+    if only and next(only) then
+        if not (chapter and only[chapter]) then return false end
+    end
+    if hide and next(hide) then
+        if chapter and hide[chapter] then return false end
+    end
+    return true
+end
+
 -- [byte] = true for every byte of `text` that one of the picked phrases covers, or nil when none
 -- of them occurs. Worked out on the whole highlight (not on a drawn line), so a phrase that wraps
 -- across two lines is still found.
@@ -1006,7 +1021,12 @@ function NoteItemWidget:init()
     local h_margin = Core.getHMargin()    local text_margin = Core.getTextMargin()
     local title_margin = Core.getTitleMargin()
     local info_margin = Core.getInfoMargin()
-    local inner_width = self.width - h_margin * 2
+    -- Picking rows: a box before each row says which are marked, and the room for it comes
+    -- out of the row's width so nothing else has to know about it.
+    local pick_box = self.note and self.note._av_pick_box
+    local pick_side = (self.note and self.note._av_pick_side) or 0
+    local pick_w = pick_box and (pick_side + Screen:scaleBySize(10)) or 0
+    local inner_width = self.width - h_margin * 2 - pick_w
     self.dimen = Geom:new{ w = self.width, h = 0 }
 
     local h_padding = Size.padding.default
@@ -1353,10 +1373,20 @@ function NoteItemWidget:init()
     
 
     self.dimen.h = note_content:getSize().h
-    self[1] = HorizontalGroup:new{
-        HorizontalSpan:new{ width = h_margin }, note_content, HorizontalSpan:new{ width = h_margin },
-    }
-
+    local row = HorizontalGroup:new{ align = "top" }
+    table.insert(row, HorizontalSpan:new{ width = h_margin })
+    if pick_box then
+        -- the box sits on the row's first line, not the row's middle: the rows are as tall
+        -- as their text, and a box halfway down a long note reads as part of the note
+        -- (info_face is the row's own baseline face: the title's when there is one, otherwise
+        -- the note's -- and it is set whether or not the row has a note to read)
+        local top = math.max(0, math.floor((Util.getLineHeight(info_face) - pick_side) / 2))
+        table.insert(row, VerticalGroup:new{ VerticalSpan:new{ width = top }, pick_box })
+        table.insert(row, HorizontalSpan:new{ width = Screen:scaleBySize(10) })
+    end
+    table.insert(row, note_content)
+    table.insert(row, HorizontalSpan:new{ width = h_margin })
+    self[1] = row
 end
 -- How a date is written, set apart for the list and for the annotation sheet:
 --   year: "relevant" (Today, Yesterday, 3 Feb, and 3 Feb 2025 for another year) or "always" (3 Feb 2026)

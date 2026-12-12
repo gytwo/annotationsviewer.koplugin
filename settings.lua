@@ -1226,8 +1226,9 @@ function SS:build()
     end
     local footer
     if self.export_action then
-        local n = #(list.filtered_notes or {})
-        local bm = NotesListWidget.Export.allBookmarks(list.filtered_notes or {})
+        local notes = self.export_notes or list.filtered_notes or {}
+        local n = #notes
+        local bm = NotesListWidget.Export.allBookmarks(notes)
         local label = n == 0 and _("Nothing to export") or bm and (n == 1 and _("Export 1 bookmark") or string.format(_("Export %d bookmarks"), n))
             or (n == 1 and _("Export 1 annotation") or string.format(_("Export %d annotations"), n))
         local P2 = Screen:scaleBySize(24)

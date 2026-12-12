@@ -299,6 +299,8 @@ local NotesListWidget = InputContainer:extend{
     start_tab = nil, -- the tab this list was opened for ("bookmarks" ...), see init
     covers_fullscreen = true,
     review_on = false, -- review mode: covered text, a tap reveals one row instead of jumping
+    pick_on = false,   -- pick mode: a tap marks a row instead of jumping, for what is done with it
+    picked = nil,      -- pick mode: the rows marked, by their key
 }
 -- The value shown next to "Review mode" in the ☰ menu: which styles get covered. Nothing set
 -- means every style; an empty choice covers no highlight text (the notes only).
@@ -574,11 +576,13 @@ function NotesListWidget:applyFilter()
                 end
             end
             -- Chapters include / exclude
-            if match and af.chapters and next(af.chapters) then
-                match = note.chapter and af.chapters[note.chapter] == true
+            if match and not NoteItemWidget.chapterMatches(note, af.chapters, af.chapters_exclude) then
+                match = false
             end
-            if match and af.chapters_exclude and next(af.chapters_exclude) then
-                if note.chapter and af.chapters_exclude[note.chapter] then match = false end
+            -- Only what is picked (the rows marked by hand, see togglePick): a filter like the
+            -- others, so it goes by its chip and the count on the right tells how many are left
+            if match and af.only_picked then
+                match = self.picked and self.picked[self:pickKey(note)] and true or false
             end
             -- Colour / style (bookmarks have neither, so these don't apply to them)
             if match and af.cs and next(af.cs) and not is_bm then
@@ -1207,6 +1211,38 @@ local CHIPS_PAD_TOP, CHIPS_PAD_BOTTOM = Screen:scaleBySize(6), Screen:scaleBySiz
 function NotesListWidget:getFilterChips(full)
     local af = self.active_filter or {}
     local chips = {}
+    -- Picking is a filter too, in its own way: it narrows the list to the rows marked, and what is
+    -- done with them belongs on the same row. The count on the right says how many are marked, so
+    -- these are the keys alone (the box in the top bar leaves picking again).
+    if self.pick_on and not full then
+        if af.only_picked then
+            -- only what is marked is shown: a chip like the others, so it can be dropped again
+            chips[#chips + 1] = { label = _("Picked only"), clear = function()
+                self.active_filter.only_picked = nil
+                self.current_page = 1
+                self:refresh()
+            end }
+        end
+        if self:pickCount() > 0 then
+            -- what can be done with what is marked, as keys of their own
+            chips[#chips + 1] = { kind = "key", icon = "export", file = Core.PLUGIN_ICONS("export"),
+                act = function() self:showExportPage(self:pickedNotes()) end }
+            if self.inkAway and self.inkAway() then
+                chips[#chips + 1] = { kind = "key", icon = "addcard", file = Core.PLUGIN_ICONS("addcard"),
+                    act = function() self:makeInkAwayCards(self:pickedNotes()) end }
+            end
+            if not af.only_picked then
+                -- a key too: "show me only these"
+                chips[#chips + 1] = { kind = "key", icon = "check", label = _("Picked only"),
+                    act = function()
+                        self.active_filter = self.active_filter or {}
+                        self.active_filter.only_picked = true
+                        self.current_page = 1
+                        self:refresh()
+                    end }
+            end
+        end
+    end
     -- prefix: shown before the colour dot ("Hide ● Yellow")
     local function add(label, clear, colors, prefix)
         table.insert(chips, { label = label, clear = clear, colors = colors, prefix = prefix })
@@ -1298,18 +1334,47 @@ function NotesListWidget:buildFilterChips(w)
         end
         table.insert(content, TextWidget:new{ text = c.label, face = face, fgcolor = BlitBuffer.COLOR_WHITE,
             max_width = math.floor(avail * 0.6) })
-        table.insert(content, HorizontalSpan:new{ width = Screen:scaleBySize(4) })
-        -- a white ✕ on the black chip: the font character, centred (the icon showed as a white square on e-ink)
-        table.insert(content, NoteItemWidget.TextMark:new{ icon = "close", size = Screen:scaleBySize(14) })
-        local chip_w = content:getSize().w + Screen:scaleBySize(20)
-        table.insert(items, { w = chip_w, widget = TapBox:new{
-            Pill:new{ width = chip_w, height = CHIP_HEIGHT, fill = BlitBuffer.COLOR_BLACK, border = 0, content },
-            callback = function()
-                c.clear()
-                self.current_page = 1
-                self:refresh()
-            end,
-        } })
+        if c.kind == "key" then
+            -- a key of its own, white with an outline on the row of black chips: an icon, and a
+            -- word when the key needs one
+            local isz = Screen:scaleBySize(18)
+            local inner = HorizontalGroup:new{ align = "center" }
+            local icon
+            if c.file and lfs.attributes(c.file, "mode") == "file" then
+                icon = IconWidget:new{ file = c.file, width = isz, height = isz }
+            else
+                icon = IconWidget:new{ icon = c.icon, width = isz, height = isz }
+            end
+            table.insert(inner, icon)
+            local kw = isz + Screen:scaleBySize(22)
+            if c.label then
+                local lbl = TextWidget:new{ text = c.label, face = face, fgcolor = COLORS.ink }
+                table.insert(inner, HorizontalSpan:new{ width = Screen:scaleBySize(8) })
+                table.insert(inner, lbl)
+                kw = kw + Screen:scaleBySize(8) + lbl:getSize().w
+            end
+            table.insert(items, { w = kw, widget = TapBox:new{
+                CenterContainer:new{ dimen = Geom:new{ w = kw, h = CHIP_HEIGHT },
+                    RoundedBox:new{ width = kw, height = CHIP_HEIGHT, radius = math.floor(CHIP_HEIGHT / 2),
+                        fill = BlitBuffer.COLOR_WHITE, border = Size.border.button, border_color = COLORS.ink,
+                        pad_x = 0, pad_y = 0,
+                        CenterContainer:new{ dimen = Geom:new{ w = kw, h = CHIP_HEIGHT }, inner } } },
+                callback = c.act,
+            } })
+        else
+            table.insert(content, HorizontalSpan:new{ width = Screen:scaleBySize(4) })
+            -- a white ✕ on the black chip: the font character, centred (the icon showed as a white square on e-ink)
+            table.insert(content, NoteItemWidget.TextMark:new{ icon = "close", size = Screen:scaleBySize(14) })
+            local chip_w = content:getSize().w + Screen:scaleBySize(20)
+            table.insert(items, { w = chip_w, widget = TapBox:new{
+                Pill:new{ width = chip_w, height = CHIP_HEIGHT, fill = BlitBuffer.COLOR_BLACK, border = 0, content },
+                callback = function()
+                    c.clear()
+                    self.current_page = 1
+                    self:refresh()
+                end,
+            } })
+        end
     end
     local clear = TextWidget:new{ text = _("Clear all"), face = face }
     local clear_sz = clear:getSize()
@@ -1336,9 +1401,22 @@ function NotesListWidget:buildFilterChips(w)
     end
     table.insert(rows, row)
     local h = CHIPS_PAD_TOP + n_rows * CHIP_HEIGHT + (n_rows - 1) * CHIP_GAP + CHIPS_PAD_BOTTOM + Size.line.thin
+    -- Picking: the first number is how many of the rows here are marked, the second how many
+    -- there are -- both of the tab that is open, so they mean the same thing and "2 of 1" cannot
+    -- come of marking two rows in different tabs.
+    local shown, total
+    if self.pick_on then
+        local here = 0
+        for _i, n in ipairs(self.filtered_notes or {}) do
+            if self.picked and self.picked[self:pickKey(n)] then here = here + 1 end
+        end
+        shown, total = here, #(self.filtered_notes or {})
+    else
+        shown = #(self.filtered_notes or {})
+        total = self.tab_totals and self.tab_totals[self:tabKey()] or #(self.notes_list or {})
+    end
     local count = TextWidget:new{
-        text = string.format(_("%d of %d"), #(self.filtered_notes or {}),
-            self.tab_totals and self.tab_totals[self:tabKey()] or #(self.notes_list or {})),
+        text = string.format(_("%d of %d"), shown, total),
         face = small, fgcolor = COLORS.muted,
     }
     local first_row = Geom:new{ w = avail, h = CHIP_HEIGHT }
@@ -1405,6 +1483,13 @@ function NotesListWidget:buildHeader()
             rbtn = OverlapGroup:new{ dimen = Geom:new{ w = rs.w, h = rs.h }, allow_mirroring = false, rbtn, dot }
         end
         table.insert(right, rbtn)
+    end
+    do -- Pick: choose the rows to export or turn into cards, one by one. The box says so
+        -- itself: empty while the mode is off, filled and ticked while it is on, as a list of
+        -- rows would be marked.
+        local pbtn = newHeaderButton("check", function() self:togglePickMode() end, self,
+            pluginIcon(self.pick_on and "pick.on" or "pick.off"))
+        table.insert(right, pbtn)
     end
     do -- the filter button is always there (the badge shows how many filters are on)
         local fbtn = newHeaderButton("appbar.settings", function() self:showFilterMenu() end, self,
@@ -1706,7 +1791,14 @@ function NotesListWidget:updateTocPage()
         local is_open = expanded[key] == true
         local is_current = current ~= nil and item.index == current
         local left = side + depth * indent_per_level
-        local row_w = inner_w - left - side
+        -- picking: a box before the title says whether what the heading covers is marked, and a
+        -- tap on the row marks it instead of going to the chapter
+        local pick_box, pick_w
+        if self.pick_on then
+            pick_box, pick_w = self:chapterPickBox(title)
+            pick_w = (pick_w or 0) + Screen:scaleBySize(10)
+        end
+        local row_w = inner_w - left - side - (pick_w or 0)
         local title_w = row_w - arrow_w - Screen:scaleBySize(44)
         -- the chapter being read stands out
         local tw = TextWidget:new{ text = title, face = face, bold = is_current,
@@ -1731,12 +1823,18 @@ function NotesListWidget:updateTocPage()
         local mid = OverlapGroup:new{ dimen = Geom:new{ w = mid_w, h = h }, allow_mirroring = false,
             LeftContainer:new{ dimen = Geom:new{ w = mid_w - right:getSize().w, h = h }, tw },
             right:getSize().w > 0 and RightContainer:new{ dimen = Geom:new{ w = mid_w, h = h }, right } or nil }
+        local row_head = HorizontalGroup:new{ align = "center", HorizontalSpan:new{ width = left } }
+        if pick_box then
+            table.insert(row_head, CenterContainer:new{ dimen = Geom:new{ w = pick_w, h = h }, pick_box })
+        end
         table.insert(body, HorizontalGroup:new{ align = "center",
-            HorizontalSpan:new{ width = left },
+            row_head,
             -- no arrow for an item without children: a HorizontalSpan keeps the place, where an
             -- empty CenterContainer would have nothing to paint and would crash on it
             arrow or HorizontalSpan:new{ width = arrow_w },
-            TapBox:new{ mid, callback = function() self:gotoTocItem(item) end } })
+            TapBox:new{ mid, callback = function()
+                if self.pick_on then self:togglePickChapter(title) else self:gotoTocItem(item) end
+            end } })
         table.insert(body, HorizontalGroup:new{ HorizontalSpan:new{ width = side },
             LineWidget:new{ dimen = Geom:new{ w = inner_w - side * 2, h = Size.line.thin },
                 background = COLORS.line_light } })
@@ -1913,6 +2011,24 @@ function NotesListWidget:updatePage()
                 row_y = row_y + NoteItemWidget.headingHeight(note.chapter, note_width)
             end
             prev_chapter = note.chapter
+            -- Picking rows: a box before the row says which are marked. NoteItemWidget:init
+            -- takes its room out of the row's own width (note._av_pick_box, note._av_pick_side).
+            local pick_box, side
+            if self.pick_on then
+                side = Screen:scaleBySize(22)
+                local on = self.picked and self.picked[self:pickKey(note)]
+                local content
+                if on then
+                    content = CenterContainer:new{ dimen = Geom:new{ w = side, h = side },
+                        Core.Page.TextMark:new{ icon = "check", size = Screen:scaleBySize(15) } }
+                else
+                    content = VerticalSpan:new{ width = side }
+                end
+                pick_box = RoundedBox:new{ width = side, radius = Screen:scaleBySize(5),
+                    fill = on and COLORS.ink or BlitBuffer.COLOR_WHITE, border = on and 0 or Size.border.button,
+                    border_color = COLORS.ink, pad_x = 0, pad_y = 0, content }
+            end
+            note._av_pick_box, note._av_pick_side = pick_box, side
             local note_widget = NoteItemWidget:new{ width = note_width, note = note, show_parent = self, skip_title = skip_title, skip_info = skip_info }
             table.insert(notes_group, place(note_widget))
             table.insert(tap_rows, { top = row_y, bottom = row_y + note_widget.dimen.h, note = note })
@@ -3002,7 +3118,7 @@ end
 -- Writes the annotations currently in the list (with the active filter and sort order) to files
 -- with the Core.Export page's options.
 function NotesListWidget:exportList()
-    local notes = self.filtered_notes or {}
+    local notes = self:exportNotes()
     if #notes == 0 then
         NotesListWidget.showDialog(InfoMessage:new{ text = _("Nothing to export.") })
         return
@@ -3031,9 +3147,10 @@ end
 -- it becomes a card is remembered from one visit to the next. `decided` says the
 -- annotation already carries how its card is made; one without (a bare highlight)
 -- is the only kind that has to be asked about.
-function NotesListWidget:inkAwayEntries()
+-- `notes`: the annotations to take (what the filters leave, unless given).
+function NotesListWidget:inkAwayEntries(notes)
     local out = {}
-    for _i, note in ipairs(self.filtered_notes or {}) do
+    for _i, note in ipairs(notes or self.filtered_notes or {}) do
         if not note.bookmark then
             local phrases = NoteItemWidget.clozePhrases(note)
             out[#out + 1] = {
@@ -3073,20 +3190,21 @@ end
 -- it already has a card of (asked one at a time: replace or keep), how a bare highlight
 -- is made (its own sheet), which deck, and the writing. So the order of the questions
 -- is Ink Away's to keep, not this list's.
-function NotesListWidget:makeInkAwayCards()
+-- `notes`: the annotations to turn into cards (what the filters leave, unless given).
+function NotesListWidget:makeInkAwayCards(notes)
     local FromNotes = NotesListWidget.inkAway()
     if not FromNotes then
         NotesListWidget.showDialog(InfoMessage:new{ text = _("Ink Away is not installed.") })
         return
     end
-    local entries = self:inkAwayEntries()
+    local entries = self:inkAwayEntries(notes or self:currentNotes())
     if #entries == 0 then
         NotesListWidget.showDialog(InfoMessage:new{ text = _("Nothing to turn into cards.") })
         return
     end
-    local n = #entries
-    local ok, why = pcall(FromNotes.make, entries, nil,
-        n == 1 and _("Make 1 card, in which deck?") or string.format(_("Make %d cards, in which deck?"), n))
+    -- (how many cards there really are is Ink Away's to work out: what is left once the cards
+    -- already there are taken out is not known here)
+    local ok, why = pcall(FromNotes.make, entries, nil)
     if not ok then
         NotesListWidget.showDialog(InfoMessage:new{ text = _("Ink Away could not make the cards.") .. "\n" .. tostring(why) })
     end
@@ -3096,7 +3214,7 @@ end
 function NotesListWidget:exportToMarkdown() self:exportList() end
 -- Copies the same text onto the clipboard (all books in one, also with a file per book).
 function NotesListWidget:copyList()
-    local notes = self.filtered_notes or {}
+    local notes = self:exportNotes()
     if #notes == 0 then
         NotesListWidget.showDialog(InfoMessage:new{ text = _("Nothing to export.") })
         return
@@ -3168,8 +3286,11 @@ function NotesListWidget:showSettingsMenu()
     UIManager:show(self.settings_screen, "flashui")
 end
 -- The Core.Export page: its options with a preview of the file, and Copy / Core.Export at the bottom.
-function NotesListWidget:showExportPage()
-    UIManager:show(NotesListWidget.SettingsScreen:new{ list = self, page = "export", export_action = true }, "flashui")
+-- `notes`: what to export (what the filters leave, unless given).
+function NotesListWidget:showExportPage(notes)
+    self._export_notes = notes
+    UIManager:show(NotesListWidget.SettingsScreen:new{ list = self, page = "export", export_action = true,
+        export_notes = notes }, "flashui")
 end
 function NotesListWidget:showSpinSetting(title, key, default, min, max, step, back_callback)
     NotesListWidget.showDialog(SpinWidget:new{
@@ -3615,6 +3736,11 @@ function NotesListWidget:onTap(_, ges)
     -- Review mode: a tap flips the row it is on between covered and shown, and nothing else. The
     -- list only goes back to jumping to the highlight when review mode is switched off from the
     -- eye in the top bar, so a row can be covered and uncovered as often as you like.
+    -- pick mode comes first: it is a way of choosing rows, so nothing else on a row acts
+    if self.pick_on then
+        self:togglePick(row.note)
+        return true
+    end
     if self.review_on then
         self:toggleNoteCover(row.note)
         return true
@@ -3655,6 +3781,147 @@ function NotesListWidget:setReviewMode(on)
 end
 function NotesListWidget:toggleReviewMode()
     return self:setReviewMode(not self.review_on)
+end
+-- Pick mode: a tap on a row marks it (or unmarks it) instead of jumping to it or opening its
+-- card, so that a few annotations can be exported or turned into cards on their own -- the
+-- filters choose by what the annotations say, and this chooses the ones that happen to be
+-- wanted. Leaving it forgets what was marked: it is a way of choosing, not a saved state.
+function NotesListWidget:pickKey(note)
+    if not note then return nil end
+    return NoteItemWidget.clozeKeyFor(note) or (note.datetime and (note.datetime .. "|" .. tostring(note.pos0 or note.page)))
+end
+function NotesListWidget:setPickMode(on)
+    self.pick_on = on and true or false
+    if not self.pick_on then
+        self.picked = nil
+        -- ("only what is picked" goes with them: with nothing picked it would leave the list bare)
+        if self.active_filter then
+            self.active_filter.only_picked = nil
+            if not next(self.active_filter) then self.active_filter = nil end
+        end
+    else
+        self.picked = self.picked or {}
+    end
+    self:refresh()
+    return self.pick_on
+end
+function NotesListWidget:togglePickMode()
+    return self:setPickMode(not self.pick_on)
+end
+function NotesListWidget:togglePick(note)
+    local key = self:pickKey(note)
+    if not key then return end
+    self.picked = self.picked or {}
+    self.picked[key] = (not self.picked[key]) or nil
+    self:refresh()
+end
+-- The chapter titles a heading stands for: itself, and every title listed under it in the open
+-- book's contents until one at its own depth or shallower -- the rule the contents folds by (see
+-- Core.visibleTocItems). An annotation keeps the title of the chapter it sits in (KOReader fills
+-- it with toc:getTocTitleByPage), so these names are exactly what the chapters filter wants.
+function NotesListWidget:chapterTitles(chapter)
+    local items = Core.getOpenBookToc() or {}
+    local start_i, mine
+    for i, item in ipairs(items) do
+        if item.title == chapter then start_i, mine = i, tonumber(item.depth) or 1; break end
+    end
+    if not start_i then return { [chapter] = true } end -- (not listed: just itself)
+    local titles = {}
+    for i = start_i, #items do
+        local item = items[i]
+        if i > start_i and (tonumber(item.depth) or 1) <= mine then break end
+        if item.title and item.title ~= "" then titles[item.title] = true end
+    end
+    return titles
+end
+
+-- The box before a heading while picking, and the room it needs: ticked when every row the
+-- heading covers is marked, a bar when only some of them are, empty when none is -- the same box
+-- a row has, so a heading reads like its rows do.
+function NotesListWidget:chapterPickBox(chapter)
+    local side = Screen:scaleBySize(22)
+    local titles = self:chapterTitles(chapter)
+    local n, on = 0, 0
+    for _i, r in ipairs(self.filtered_notes or {}) do
+        if NoteItemWidget.chapterMatches(r, titles) then
+            n = n + 1
+            if self.picked and self.picked[self:pickKey(r)] then on = on + 1 end
+        end
+    end
+    local content
+    if n > 0 and on == n then
+        content = CenterContainer:new{ dimen = Geom:new{ w = side, h = side },
+            Core.Page.TextMark:new{ icon = "check", size = Screen:scaleBySize(15) } }
+    elseif on > 0 then
+        -- some of it: a bar, so it does not read as all or as none
+        content = CenterContainer:new{ dimen = Geom:new{ w = side, h = side },
+            LineWidget:new{ dimen = Geom:new{ w = math.floor(side * 0.55), h = Screen:scaleBySize(3) },
+                background = BlitBuffer.COLOR_WHITE } }
+    else
+        content = VerticalSpan:new{ width = side }
+    end
+    local filled = on > 0
+    return RoundedBox:new{ width = side, radius = Screen:scaleBySize(5),
+        fill = filled and COLORS.ink or BlitBuffer.COLOR_WHITE, border = filled and 0 or Size.border.button,
+        border_color = COLORS.ink, pad_x = 0, pad_y = 0, content }, side
+end
+
+-- A heading tapped while picking marks what it covers: every row the chapters filter would keep
+-- if it were set to this heading (the same test, NoteItemWidget.chapterMatches), or, when they
+-- are all marked already, unmarks them again. The rows are not hidden, so a part can be taken and
+-- then its chapters unticked one by one -- and rows marked from another heading stay as they are.
+function NotesListWidget:togglePickChapter(chapter)
+    if not chapter or chapter == "" then return end
+    local titles = self:chapterTitles(chapter)
+    self.picked = self.picked or {}
+    local inside = {}
+    for _i, n in ipairs(self.filtered_notes or {}) do
+        if NoteItemWidget.chapterMatches(n, titles) then inside[#inside + 1] = n end
+    end
+    if #inside == 0 then return end
+    local all = true
+    for _i, n in ipairs(inside) do
+        if not self.picked[self:pickKey(n)] then all = false end
+    end
+    for _i, n in ipairs(inside) do
+        local key = self:pickKey(n)
+        if key then self.picked[key] = (not all) or nil end
+    end
+    self:refresh()
+end
+
+-- Everything marked, in the list's order. Not what the tab or the filters leave: a row can be
+-- marked on one tab and the export or the cards asked for from another, so both have to cover
+-- the whole list -- the same list pickCount counts, so the two cannot say different things.
+function NotesListWidget:pickedNotes()
+    local out = {}
+    if not self.picked then return out end
+    for _i, n in ipairs(self.notes_list or {}) do
+        if self.picked[self:pickKey(n)] then out[#out + 1] = n end
+    end
+    return out
+end
+function NotesListWidget:pickCount()
+    local n = 0
+    for _k, v in pairs(self.picked or {}) do if v then n = n + 1 end end
+    return n
+end
+-- The annotations anything done with "the list" acts on: what the filters leave, or, while
+-- picking, the rows picked out of them. One place, so the export and the cards need not
+-- know which way the rows were chosen.
+function NotesListWidget:currentNotes()
+    if self.pick_on then return self:pickedNotes() end
+    return self.filtered_notes or {}
+end
+-- What the export and the copy are asked for: the list's own rows, unless the page they
+-- were started from was given a few (see showExportPage).
+function NotesListWidget:exportNotes()
+    if self._export_notes then
+        local notes = self._export_notes
+        self._export_notes = nil   -- (one export, then back to the list's own rows)
+        return notes
+    end
+    return self.filtered_notes or {}
 end
 function NotesListWidget:onNoteSelected(note)
     if self.viewer and self.viewer.showNoteDetails then

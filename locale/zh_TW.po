@@ -32,14 +32,6 @@ msgstr "在統一介面中檢視所有書籍的筆記與標註。"
 msgid "Ink Away is not installed."
 msgstr "未安裝 Ink Away。"
 
-#: noteslist.lua:3049
-msgid "Make %d cards, in which deck?"
-msgstr "製作 %d 張卡片，放進哪個牌組？"
-
-#: noteslist.lua:3049
-msgid "Make 1 card, in which deck?"
-msgstr "製作 1 張卡片，放進哪個牌組？"
-
 #: main.lua:2256
 msgid "Make Ink Away cards"
 msgstr "製作 Ink Away 卡片"
@@ -2413,3 +2405,7 @@ msgstr "已移除 %1 筆殘留，共 %2 筆。"
 #: edit.lua
 msgid "Put [square brackets] round each word or phrase to cover. Each one is a gap; the rest stays readable."
 msgstr "在要遮的每個詞或短語兩邊加 [方括號]；每處是一個空，其餘保持可讀。"
+
+#: noteslist.lua
+msgid "Picked only"
+msgstr "僅顯示已選"
