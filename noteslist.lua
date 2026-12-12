@@ -3452,20 +3452,25 @@ function NotesListWidget:turnPagedPage(step)
     self:updateTocPage()
     return true
 end
+-- The Contents pages move only while the Contents tab is the one open: the flag alone is not
+-- enough, as it can outlive the tab it was set for.
+function NotesListWidget:inTocView()
+    return self.toc_view and self:tabKey() == "toc"
+end
 function NotesListWidget:onSwipeWest()
-    if self.toc_view then return self:turnPagedPage(1) end
+    if self:inTocView() then return self:turnPagedPage(1) end
     return self:onGotoNextPage()
 end
 function NotesListWidget:onSwipeNorth()
-    if self.toc_view then return self:turnPagedPage(1) end
+    if self:inTocView() then return self:turnPagedPage(1) end
     return self:onGotoNextPage()
 end
 function NotesListWidget:onSwipeEast()
-    if self.toc_view then return self:turnPagedPage(-1) end
+    if self:inTocView() then return self:turnPagedPage(-1) end
     return self:onGotoPrevPage()
 end
 function NotesListWidget:onSwipeSouth()
-    if self.toc_view then return self:turnPagedPage(-1) end
+    if self:inTocView() then return self:turnPagedPage(-1) end
     return self:onGotoPrevPage()
 end
 -- The tabs a swipe can step through, in the order they are drawn: only the ones that are on screen
