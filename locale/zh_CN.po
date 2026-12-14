@@ -2481,3 +2481,7 @@ msgstr "卡组"
 #: inkmarks.lua
 msgid "Ink erased."
 msgstr "笔迹已擦除。"
+
+#: sheet.lua
+msgid "Handwritten note"
+msgstr "手写笔记"

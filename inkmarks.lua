@@ -19,6 +19,8 @@ local logger = require("logger")
 local Device = require("device")
 local Geom = require("ui/geometry")
 local _ = require("ano_i18n").gettext
+local Core = require("core")
+local UIManager = require("ui/uimanager")
 local InkTab = {}
 
 local Screen = Device.screen
@@ -364,6 +366,126 @@ function InkTab.bookFor(note)
         return Book.by_ui[ui]
     end
     return nil
+end
+
+-- The handwritten note of `note` (a highlight of KOReader's that Ink Away holds a note
+-- of): Ink Away's own -- a page of the book's notes, what a tap on the highlight opens
+-- in the reader (its hook on ReaderHighlight:showHighlightNoteOrDialog,
+-- ink/reader/hlnotes.lua). Nil when `note` has none, or Ink Away is not there, or its
+-- ink is read-only (saved by a later Ink Away).
+-- `open`: with the book the one open, opens it the reader's own way --
+-- ReaderHighlight's showHighlightNoteOrDialog, the handler of a tap on the highlight
+-- (Ink Away hooks it: a highlight with a note of its opens the note, any other its own
+-- menu note). With the book not open, opens Ink Away's notebook at the highlight's page
+-- (a page of the book's notes, Ink Away's own view): the note needs no book to read.
+-- `book_open`: whether the book is the one open now.
+function InkTab.handNote(note)
+    if not (type(note) == "table" and note.datetime and note.book_path) then return nil end
+    if not readInk() then return nil end
+    -- The reader's own index for `note` in the open book: the same match the list uses
+    -- (Core.itemMatchesNote: date, text, ends), so the right annotation is taken from a
+    -- list that may hold several of a book's.
+    local function liveIndex(ui)
+        local list = ui and ui.annotation and ui.annotation.annotations
+        for i, item in ipairs(list or {}) do
+            if Core.itemMatchesNote(item, note) then return i, item end
+        end
+    end
+    -- The reader's own action for the highlight: ReaderHighlight:showHighlightNoteOrDialog
+    -- (its highlight menu's note or dialog; Ink Away's hook opens the handwritten note).
+    local function showNote(ui)
+        local index = liveIndex(ui)
+        local h = ui and ui.highlight
+        if not (index and h and type(h.showHighlightNoteOrDialog) == "function") then return end
+        h:showHighlightNoteOrDialog(index)
+    end
+    local ui = Core.getLiveReader(note.book_path)
+    if ui then
+        local book = InkTab.bookFor(note)
+        if not (book and type(book.hasHandNote) == "function" and type(book.data) == "function") then
+            return nil
+        end
+        local ok_data, data = pcall(book.data, book)
+        if not (ok_data and type(data) == "table") or data.read_only then return nil end
+        local index, anno = liveIndex(ui)
+        if not index then return nil end
+        local ok_has, has = pcall(book.hasHandNote, book, anno)
+        if not (ok_has and has) then return nil end
+        return {
+            book_open = true,
+            open = function() return showNote(ui) end,
+        }
+    end
+    -- The book is not the one open: is there a note at all? Its ink's sidecar says
+    -- (Ink Away keeps `hl_notes[dt]`, the highlights that have a handwritten note),
+    -- and names the book's notebook (data.notes) -- the note is a page of it, readable
+    -- without the book: open the notebook, at that page.
+    local away = readInk()
+    if not away then return nil end
+    local ok_src, src = pcall(away.Source.fromFile, note.book_path)
+    if not (ok_src and src) then return nil end
+    local ok_data, data = pcall(src.data, src)
+    if not (ok_data and type(data) == "table") or data.read_only then return nil end
+    local notes = data.hl_notes
+    if not (type(notes) == "table" and notes[note.datetime]) then return nil end
+    local notebook = data.notes
+    if type(notebook) ~= "string" or notebook == "" then return nil end
+    -- (a notebook path that came with the cloud sync is found again: Book:notesPath does this)
+    pcall(function()
+        local Portable = require("ink/sync/portable")
+        local root = Portable.root and Portable.root()
+        if root and type(Portable.resolve) == "function" then
+            notebook = Portable.resolve(notebook, root)
+        end
+    end)
+    -- The page of that highlight's note (its page is tagged with the highlight's date;
+    -- BookNotes.isNoteOf's test, the one Ink Away itself reads it by).
+    local function pageOf()
+        local ok_p, Project = pcall(require, "ink/project")
+        if not (ok_p and type(Project) == "table" and type(Project.load) == "function") then return nil end
+        local ok_l, nb = pcall(Project.load, notebook)
+        if not (ok_l and type(nb) == "table" and type(nb.pages) == "table") then return nil end
+        for i, p in ipairs(nb.pages) do
+            local tag = type(p) == "table" and p.book
+            local hl = type(tag) == "table" and tag.hl
+            if type(hl) == "table" and hl.dt and hl.dt == note.datetime then return i end
+        end
+    end
+    return {
+        book_open = false,
+        -- Open the notebook at the highlight's page, in Ink Away's notes view (the same
+        -- window a book's notes open in): with `other_path` it opens that notebook as
+        -- it is -- no book (and no page behind it) needed. The page behind the window
+        -- is the screen as it is (what a book's notes show is the book's page).
+        open = function()
+            -- (the screen as it is, before the window is shown over it)
+            local behind
+            local ok_bb, bb = pcall(function()
+                local Blitbuffer = require("ffi/blitbuffer")
+                local Screen = require("device").screen
+                local b = Blitbuffer.new(Screen:getWidth(), Screen:getHeight(), Screen.bb:getType())
+                b:blitFrom(Screen.bb, 0, 0, 0, 0, Screen:getWidth(), Screen:getHeight())
+                return b
+            end)
+            if ok_bb then behind = bb end
+            local ok_v, view = pcall(function()
+                local ReaderUI = require("apps/reader/readerui")
+                local FileManager = require("apps/filemanager/filemanager")
+                local kui = (ReaderUI.instance or {}).document and ReaderUI.instance
+                    or (FileManager.instance or nil)
+                local NotesView = require("ink/reader/notesview")
+                return NotesView:new{ other_path = notebook, behind_bb = behind, kui = kui }
+            end)
+            if not (ok_v and view) then
+                if behind then pcall(function() behind:free() end) end
+                logger.warn("annotationsviewer: could not open the notebook:", tostring(view))
+                return
+            end
+            UIManager:show(view)
+            local page = pageOf()
+            if page and view.nbGoTo then pcall(view.nbGoTo, view, page) end
+        end,
+    }
 end
 
 -- A canvas for the Cards screens, made the way Ink Away makes one for a card taken

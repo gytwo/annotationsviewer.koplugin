@@ -695,6 +695,13 @@ function AnnotationSheet:build()
             callback = callback,
         }
     end
+    -- "Handwritten note": Ink Away's own note for this highlight (a page of the book's
+    -- notes), shown only when Ink Away has one and can open it (inkmarks.lua handNote).
+    -- The same note a tap on the highlight opens in the reader. First, before Details.
+    local hand = InkTab.handNote(note)
+    local hand_link = hand and headLink(_("Handwritten note"), function()
+        hand.open(viewer)
+    end)
     -- "Details": KOReader's own bookmark details window (ReaderBookmark:showBookmarkDetails), the
     -- one its highlight menu's Details button opens: the whole highlight and the whole note, which
     -- this card has to cut short. Kept first, next to Edit / Add note.
@@ -704,7 +711,12 @@ function AnnotationSheet:build()
         -- is gone by the time the note is saved
         viewer:editNote(note, parent, nil, nil, self)
     end)
-    local head_row = HorizontalGroup:new{ align = "center", details_link }
+    local head_row = HorizontalGroup:new{ align = "center" }
+    if hand_link then
+        table.insert(head_row, hand_link)
+        table.insert(head_row, HorizontalSpan:new{ width = Screen:scaleBySize(8) })
+    end
+    table.insert(head_row, details_link)
     table.insert(head_row, HorizontalSpan:new{ width = Screen:scaleBySize(8) })
     table.insert(head_row, edit_link)
     table.insert(group, sectionLabel(_("YOUR NOTE"), head_row))
