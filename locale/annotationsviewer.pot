@@ -1822,3 +1822,75 @@ msgstr ""
 #: noteslist.lua
 msgid "Picked only"
 msgstr ""
+
+#: sheet.lua
+msgid "Ink Away ink"
+msgstr ""
+
+#: inktab.lua / noteslist.lua
+msgid "Ink"
+msgstr ""
+
+#: inktab.lua / noteslist.lua
+msgid "Handwriting"
+msgstr ""
+
+#: inktab.lua / noteslist.lua
+msgid "Highlighter"
+msgstr ""
+
+#: inktab.lua / noteslist.lua
+msgid "Post-it"
+msgstr ""
+
+#: inktab.lua / noteslist.lua
+msgid "Sticker"
+msgstr ""
+
+#: inktab.lua / noteslist.lua
+msgid "Picture"
+msgstr ""
+
+#: noteitem.lua
+msgid "handwriting, covered"
+msgstr ""
+
+#: sheet.lua
+msgid "Question card"
+msgstr ""
+
+#: sheet.lua
+msgid "Cover card"
+msgstr ""
+
+#: sheet.lua
+msgid "Go to the ink"
+msgstr ""
+
+#: sheet.lua
+msgid "The ink is erased from the book's pages. This can’t be undone."
+msgstr ""
+
+#: sheet.lua
+msgid "The question goes on the card's front; the ink on the page is its answer."
+msgstr ""
+
+#: sheet.lua
+msgid "Make the card"
+msgstr ""
+
+#: sheet.lua
+msgid "What does this ask?"
+msgstr ""
+
+#: sheet.lua
+msgid "The Ink tab lists Ink Away's handwriting. It is not part of the bulk card making; cards are made one at a time here."
+msgstr ""
+
+#: sheet.lua
+msgid "Decks"
+msgstr ""
+
+#: inkmarks.lua
+msgid "Ink erased."
+msgstr ""

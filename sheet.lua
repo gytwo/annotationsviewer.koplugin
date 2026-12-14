@@ -7,6 +7,7 @@ Moved out of main.lua, which is at Lua's 200-locals-per-chunk limit. The shapes 
 ]]
 
 local InputContainer = require("ui/widget/container/inputcontainer")
+local logger = require("logger")
 local FrameContainer = require("ui/widget/container/framecontainer")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
@@ -37,6 +38,8 @@ local UI = require("avui")
 local StrikeoutLineWidget = UI.StrikeoutLineWidget
 local UnderlineWidget = UI.UnderlineWidget
 local NoteItemWidget = require("noteitem")
+-- (Ink Away's ink for this annotation, when it is installed: see inkmarks.lua)
+local InkTab = require("inkmarks")
 -- noteslist.lua requires this file, so the reference is taken on first use.
 local NotesListWidget
 local function notesList()
@@ -371,6 +374,11 @@ function AnnotationSheet:build()
     -- 2. the highlight in a rounded box: filled with its colour (Lighten) or black (Invert),
     -- or white with a light outline (Underline/Strikeout, whose lines are drawn on the text).
     -- Long ones are cut and open in full on tap.
+    -- A row of Ink Away's ink is not an annotation of KOReader's: it has no note of its
+    -- own, no style and no colour, so the parts that change those (3, 4, 5) are not shown
+    -- for it -- what is shown is its ink, its two cards, and going to it or erasing it.
+    local is_ink_row = InkTab.isInk(note)
+
     if nw:hasHighlightedText() then
         local drawer = note.drawer or "lighten"
         local no_fill = isNoBackgroundStyle(drawer)
@@ -412,6 +420,10 @@ function AnnotationSheet:build()
         --          chips below (a "?" before the question, a ✕ after it)
         --   row 3+ the picked words, one chip each with a ✕
         -- Tapping the question badge or a word chip drops just that one.
+        -- (not for a row of Ink Away's ink: its question and its cover are cards, made
+        -- below at 2a -- this is KOReader's own cloze, kept in a sidecar a row of ink has
+        -- none of)
+        if not is_ink_row then
         do
             local picked = NoteItemWidget.clozePhrases(note)
             local question = NoteItemWidget.noteQuestion(note)
@@ -538,8 +550,136 @@ function AnnotationSheet:build()
                 table.insert(group, rows)
             end
         end
+        end
+    end
+    -- 2a. A row of Ink Away's ink: the ink itself, then the two cards made of it. A card
+    -- is Ink Away's own, so this asks for it by name -- a question card (the ink is the
+    -- answer, a question is written on the front) and a cover card (the ink is the card,
+    -- parts of it hidden) -- rather than offering the highlight parts above it, which a
+    -- row of ink has none of (no words of KOReader's, no style, no colour).
+    if is_ink_row then
+        local ink_h = math.max(1, math.floor(H * 0.34))
+        local ok_pic, bb, iw, ih = pcall(InkTab.picture, note, inner, ink_h)
+        if ok_pic and bb then
+            table.insert(group, VerticalSpan:new{ width = gap })
+            table.insert(group, FrameContainer:new{
+                bordersize = Size.border.thin, radius = Screen:scaleBySize(6), padding = 0, margin = 0,
+                background = BlitBuffer.COLOR_WHITE, CenterContainer:new{
+                    dimen = Geom:new{ w = inner, h = ih + Screen:scaleBySize(8) },
+                    NoteItemWidget.InkPicture:new{ bb = bb, w = iw, h = ih } },
+            })
+            table.insert(group, VerticalSpan:new{ width = Screen:scaleBySize(4) })
+            -- (what this tab is, said once under the picture: the list's other cards are
+            -- made from the words of an annotation, these from Ink Away's ink, and that is
+            -- the only way they are made)
+            table.insert(group, TextBoxWidget:new{
+                text = _("The Ink tab lists Ink Away's handwriting. It is not part of the bulk card making; cards are made one at a time here."),
+                face = Font:getFace("cfont", 12), fgcolor = MUTED, width = inner,
+            })
+        end
+        local row = HorizontalGroup:new{ align = "center" }
+        -- Three plain buttons in one line -- the style row's shape below, with three cells
+        -- instead of four. None of them is picked, so none is drawn picked: they show as
+        -- white, and inverting for a moment while the finger is down is what says the tap
+        -- was taken.
+        local ink_face = Font:getFace("cfont", 14)
+        local ink_cell_w = math.floor((inner - thin * 2 - thin * 2) / 3)
+        local ink_cell_h = Screen:scaleBySize(44)
+        local function inkSegment(text, cb)
+            -- (the same cell the style row draws below: a bordered row of cells, the words
+            -- centred, the ink and paper the card's own)
+            table.insert(row, TapBox:new{
+                FrameContainer:new{
+                    bordersize = 0, padding = 0, margin = 0,
+                    background = BlitBuffer.COLOR_WHITE,
+                    CenterContainer:new{ dimen = Geom:new{ w = ink_cell_w, h = ink_cell_h },
+                        HorizontalGroup:new{ align = "center",
+                            TextWidget:new{ text = text, face = ink_face,
+                                fgcolor = BlitBuffer.COLOR_BLACK,
+                                max_width = ink_cell_w - Screen:scaleBySize(12) } } },
+                },
+                callback = cb,
+            })
+        end
+        local function inkSeparator()
+            table.insert(row, LineWidget:new{ dimen = Geom:new{ w = thin, h = ink_cell_h },
+                background = BlitBuffer.COLOR_BLACK })
+        end
+        local function askQuestion()
+            -- the question first, then the card is written with it on the front: nothing
+            -- is opened after, since the card already is the card
+            return InkTab.questionCard(note, function(cb)
+                local InputDialog = require("ui/widget/inputdialog")
+                local dialog
+                local function save()
+                    local text = dialog:getInputText()
+                    UIManager:close(dialog)
+                    if text and text:match("%S") then cb(text) end
+                end
+                dialog = InputDialog:new{
+                    title = _("Question card"),
+                    description = _("The question goes on the card's front; the ink on the page is its answer."),
+                    input = "",
+                    input_hint = _("What does this ask?"),
+                    input_type = "text",
+                    text_height = Screen:scaleBySize(100),
+                    buttons = { {
+                        { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+                        { text = _("Make the card"), is_enter_default = true, callback = save },
+                    } },
+                }
+                UIManager:show(dialog)
+                dialog:onShowKeyboard()
+                return true
+            end)
+        end
+        inkSegment(_("Cover card"), function() InkTab.coverCard(note) end)
+        inkSeparator()
+        inkSegment(_("Question card"), function()
+            -- (the sheet stays until the card is written: closing it first is what made
+            -- goTo open the book again behind the input field)
+            if not askQuestion() then
+                logger.warn("annotationsviewer: question card did not start")
+            end
+        end)
+        inkSeparator()
+        inkSegment(_("Decks"), function()
+            if InkTab.openDecks() then
+                -- (the screens are up: out of their way)
+                self:onClose()
+            end
+        end)
+        -- (the row is as wide as the sheet allows: what is left over from the three cells
+        -- and their two lines is given back, so the outline and the cells line up)
+        table.insert(group, VerticalSpan:new{ width = label_gap })
+        table.insert(group, RoundedOutline:new{ radius = Screen:scaleBySize(8), border = thin, row })
+        -- (the room the style and colour rows leave before the actions below, which a
+        -- row of ink does not show)
+        table.insert(group, VerticalSpan:new{ width = gap + Screen:scaleBySize(4) })
     end
 
+    -- 2c. the ink Ink Away holds for a highlight of KOReader's, when it is installed:
+    -- what was written on the page where the highlight is, drawn as its browser draws it.
+    -- (A row of ink has its own card done below, and is drawn in its own block above.)
+    do
+        local ink_h = math.max(1, math.floor(H * 0.30))
+        local ok, bb, iw, ih = pcall(InkTab.picture, note, inner, ink_h)
+        if not nw:hasHighlightedText() and not InkTab.isInk(note) and ok and bb then
+            table.insert(group, VerticalSpan:new{ width = gap })
+            table.insert(group, FrameContainer:new{
+                bordersize = Size.border.thin, radius = Screen:scaleBySize(6), padding = 0, margin = 0,
+                background = BlitBuffer.COLOR_WHITE, CenterContainer:new{
+                    dimen = Geom:new{ w = inner, h = ih + Screen:scaleBySize(8) },
+                    NoteItemWidget.InkPicture:new{ bb = bb, w = iw, h = ih } },
+            })
+            table.insert(group, VerticalSpan:new{ width = Screen:scaleBySize(4) })
+            table.insert(group, TextWidget:new{ text = _("Ink Away ink"),
+                face = Font:getFace("cfont", 12), fgcolor = MUTED })
+        end
+    end
+
+    -- (a row of ink has none of these: see is_ink_row above)
+    if not is_ink_row then
     -- 3. the note: only its title and the two links. The note itself is not previewed any more -
     -- the card could only show the first lines of it, and Details shows it whole - so the room
     -- goes to links that are comfortable to tap.
@@ -662,28 +802,55 @@ function AnnotationSheet:build()
     table.insert(group, VerticalSpan:new{ width = gap + Screen:scaleBySize(4) })
     end -- not a bookmark
 
-    -- 6. actions: Go to (twice as wide) and Delete
+    end
+
+
+    -- 6. actions: Go to (twice as wide) and Delete. A row of ink sends both to Ink Away:
+    -- its own way of opening the book at an annotation, and its own way of erasing one
+    -- (the ink goes off the book's pages, and the row with it).
     local btn_gap = Screen:scaleBySize(10)
     local btn_row = HorizontalGroup:new{}
     local can_open = note.book_path and lfs.attributes(note.book_path, "mode") ~= nil
     local unit = math.floor((inner - btn_gap) / 3)
-    if can_open then
-        local goto_text = _("Go to highlight")
-        if note.bookmark then
-            goto_text = page_no and (_("Go to page") .. " " .. tostring(page_no)) or _("Go to bookmark")
+    if is_ink_row then
+        if can_open then
+            table.insert(btn_row, actionButton(_("Go to the ink"), function()
+                self:onClose()
+                UIManager:close(parent)
+                -- (a book that is already open: Ink Away goes there in it, and does not
+                -- open it again -- see InkTab.goTo)
+                InkTab.goTo(note)
+            end, true, inner - btn_gap - unit))
+            table.insert(btn_row, HorizontalSpan:new{ width = btn_gap })
         end
-        table.insert(btn_row, actionButton(goto_text, function()
-            self:onClose()
-            UIManager:close(parent)
-            viewer:openBookAtNote(note)
-        end, true, inner - btn_gap - unit))
-        table.insert(btn_row, HorizontalSpan:new{ width = btn_gap })
+        -- (Ink Away's own erase: what goes is its ink, not an annotation of KOReader's)
+        table.insert(btn_row, actionButton(_("Delete"), function()
+            -- the question is asked over the sheet, as for any other row: the sheet stays
+            -- under it, and Cancel goes back to it. Delete closes the sheet -- the list
+            -- stays, with the row gone from it (confirmInkDelete reads the book's ink
+            -- again and redraws the list), as it does for any other row's Delete.
+            Core.States.confirmInkDelete(note, function() self:onClose() end)
+        end, false, can_open and unit or inner))
+        table.insert(group, btn_row)
+    else
+        if can_open then
+            local goto_text = _("Go to highlight")
+            if note.bookmark then
+                goto_text = page_no and (_("Go to page") .. " " .. tostring(page_no)) or _("Go to bookmark")
+            end
+            table.insert(btn_row, actionButton(goto_text, function()
+                self:onClose()
+                UIManager:close(parent)
+                viewer:openBookAtNote(note)
+            end, true, inner - btn_gap - unit))
+            table.insert(btn_row, HorizontalSpan:new{ width = btn_gap })
+        end
+        table.insert(btn_row, actionButton(_("Delete"), function()
+            -- the card opens over the sheet: Cancel goes back to it, Delete closes both
+            viewer:confirmDelete(note, parent, function() self:onClose() end, self)
+        end, false, can_open and unit or inner))
+        table.insert(group, btn_row)
     end
-    table.insert(btn_row, actionButton(_("Delete"), function()
-        -- the card opens over the sheet: Cancel goes back to it, Delete closes both
-        viewer:confirmDelete(note, parent, function() self:onClose() end, self)
-    end, false, can_open and unit or inner))
-    table.insert(group, btn_row)
 
     -- Bookmarks: step to the previous / next one in the list without closing the sheet
     if note.bookmark and parent and parent.filtered_notes then

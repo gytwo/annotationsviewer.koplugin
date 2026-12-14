@@ -19,7 +19,6 @@ local CenterContainer = require("ui/widget/container/centercontainer")
 local TextWidget = require("ui/widget/textwidget")
 local TextBoxWidget = require("ui/widget/textboxwidget")
 local FrameContainer = require("ui/widget/container/framecontainer")
-local ImageWidget = require("ui/widget/imagewidget")
 local BlitBuffer = require("ffi/blitbuffer")
 local Screen = require("device").screen
 local Font = require("ui/font")
@@ -28,6 +27,8 @@ local Geom = require("ui/geometry")
 local _ = require("ano_i18n").gettext
 
 local Core = require("core")
+-- (Ink Away's ink: the rows of the Ink tab, and their picture)
+local InkTab = require("inkmarks")
 local BOOK_GAP = Core.BOOK_GAP
 local getTitleFont = Core.getTitleFont
 local getInfoFont = Core.getInfoFont
@@ -519,6 +520,16 @@ function NoteItemWidget.LineBox:paintTo(bb, x, y)
     bb:blitFrom(buf, x, y, 0, 0, self.w, self.h)
     buf:free()
 end
+-- A picture of Ink Away's ink, as `Preview.render` gives it: a BlitBuffer, not an image
+-- file, so it is drawn here rather than through ImageWidget (which takes KOReader's own
+-- image objects -- handing it a raw buffer is what crashed the reader).
+NoteItemWidget.InkPicture = WidgetContainer:extend{ bb = nil, w = 0, h = 0 }
+function NoteItemWidget.InkPicture:getSize() return Geom:new{ w = self.w, h = self.h } end
+function NoteItemWidget.InkPicture:paintTo(bb, x, y)
+    self.dimen = Geom:new{ x = x, y = y, w = self.w, h = self.h }
+    if not self.bb then return end
+    bb:blitFrom(self.bb, x, y, 0, 0, self.w, self.h)
+end
 -- extra space between the lines of a highlight and of a note (Spacing page)
 function NoteItemWidget.lineSpacing() return Screen:scaleBySize(Core.getSetting("line_spacing", 0)) end
 -- Review mode. Whether an annotation's text is hidden right now: only while review mode is on,
@@ -568,6 +579,15 @@ function NoteItemWidget.coverNote(note)
     if note.bookmark then return true end -- no highlight to read: the note is the annotation
     if Core.getSetting("review_notes_always", true) == true then return true end
     return NoteItemWidget.isCovered(note)
+end
+-- The ink of a row of the Ink tab, hidden in review mode. It is the answer itself --
+-- the drawing IS what the reader is meant to recall -- so it is covered whenever review
+-- mode is on, whatever the styles ticked in Settings say (a row of ink has a style of
+-- its own, `"ink"`, that those ticks never name). Tapping the row shows it again, as it
+-- does for a covered highlight (note._av_revealed).
+function NoteItemWidget.coverInk(note)
+    if not note or not NoteItemWidget.review_on or note._av_revealed then return false end
+    return InkTab.isInk(note)
 end
 -- What a covered line is drawn in: the same text in its own highlight's colour, so it reads as
 -- an empty coloured bar (a yellow highlight stays yellow, an underlined one just goes blank)
@@ -925,6 +945,20 @@ function NoteItemWidget.bookmarkRow(note, content_width, hide_chapter, single)
     return OverlapGroup:new{ dimen = d, allow_mirroring = false,
         LeftContainer:new{ dimen = d, left }, right and RightContainer:new{ dimen = d, right } or nil }
 end
+-- How tall the ink picture of a row of the Ink tab is, at `width`; nil when the note
+-- has none. The height is worked out without drawing (InkTab.sizeOf), so measuring
+-- a row costs nothing and agrees with what init() then draws.
+-- (sizeOf gives the entry, the width then the height: `heightOf` takes the third alone.)
+local function heightOf(_e, _w, h) return h end
+local function InkItemHeight(note, width)
+    if not InkTab.isInk(note) then return nil end
+    local ok, h = pcall(function()
+        return heightOf(InkTab.sizeOf(note, width, Screen:scaleBySize(160)))
+    end)
+    if ok then return h end
+    return nil
+end
+
 local function measureNoteHeight(note, width, skip_title, skip_info)
     local h_margin = Core.getHMargin()
     local text_margin = Core.getTextMargin()
@@ -961,7 +995,10 @@ local function measureNoteHeight(note, width, skip_title, skip_info)
         local max_lines = Core.getTruncateLines() or math.huge
         if n > max_lines then n = max_lines end
         h = h + n * (line_h + 2 + NoteItemWidget.lineSpacing()) -- each line has 1px padding above and below, plus the line spacing
-    end    if note_wrapper:hasUserNote() then
+    end
+    -- Ink Away's ink, measured as init() draws it (InkTab.sizeOf, so the two agree)
+    local ink_h = InkItemHeight(note, line_width)
+    if ink_h then h = h + Size.padding.small + ink_h end    if note_wrapper:hasUserNote() then
         -- a bookmark's note sits where a highlight's text would: the info margin below its line
         h = h + (note.bookmark and Core.getInfoMargin() or NoteItemWidget.noteOffset())
         local note_face = NoteItemWidget.noteFace()
@@ -1308,6 +1345,42 @@ function NoteItemWidget:init()
             dimen = Geom:new{ w = inner_width, h = lines_group:getSize().h },
             HorizontalGroup:new{ HorizontalSpan:new{ width = h_padding + text_margin }, lines_widget },
         })
+    end
+
+    -- Ink Away's ink (the Ink tab's rows): what was written, drawn or stuck on the
+    -- page, drawn small at the row's left. The row is as tall as it, so the list's
+    -- paging counts it in. A note with no ink adds nothing here.
+    -- In review mode the picture is what is being recalled, so it is kept the same
+    -- size and drawn blank (an empty box on white, as a covered line is), and tapping
+    -- the row brings it back -- the height stays the same either way, so paging does not
+    -- move when a row is revealed.
+    if InkTab.isInk(self.note) then
+        local ink_covered = NoteItemWidget.coverInk(self.note)
+        -- (measured the way measureNoteHeight measures it, so the row is as tall as the
+        -- list was told it is: a tap lands on the row it looks like it is on)
+        local ih = InkItemHeight(self.note, line_width)
+        if ih then
+            local ok, bb, iw = pcall(InkTab.picture, self.note, line_width, Screen:scaleBySize(160))
+            iw = (ok and bb) and iw or line_width -- (drawn or not, the row keeps its height)
+            local ink_widget
+            if ink_covered or not (ok and bb) then
+                -- (a white box the size of the picture, its edge kept so the row still reads as one)
+                ink_widget = FrameContainer:new{
+                    bordersize = Size.border.thin, radius = 0, padding = 0, margin = 0,
+                    background = BlitBuffer.COLOR_WHITE,
+                    CenterContainer:new{ dimen = Geom:new{ w = iw, h = ih },
+                        TextWidget:new{ text = ink_covered and _("handwriting, covered") or "",
+                            face = Font:getFace("cfont", 13), fgcolor = Core.COLORS.muted } },
+                }
+            else
+                ink_widget = NoteItemWidget.InkPicture:new{ bb = bb, w = iw, h = ih }
+            end
+            table.insert(note_content, VerticalSpan:new{ width = Size.padding.small })
+            table.insert(note_content, LeftContainer:new{
+                dimen = Geom:new{ w = inner_width, h = ih },
+                HorizontalGroup:new{ HorizontalSpan:new{ width = h_padding + text_margin }, ink_widget },
+            })
+        end
     end
 
     if note_wrapper:hasUserNote() then

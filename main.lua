@@ -472,6 +472,8 @@ local NoteItemWidget = require("noteitem")
 -- NotesListWidget is needed below for two helpers it took with it, so it is required here rather
 -- than where the list is first used.
 local NotesListWidget = require("noteslist")
+-- (Ink Away itself, for the cards it can make of what this list shows: see inkmarks.lua)
+local InkTab = require("inkmarks")
 
 -- Widgets and helpers that the parts split out of this file still need.
 local Device = require("device")
@@ -843,6 +845,8 @@ end
 function AllNotesViewer:reloadAnnotations(list)
     for k in pairs(Core._annotation_cache) do Core._annotation_cache[k] = nil end
     for k in pairs(Core._book_info_cache) do Core._book_info_cache[k] = nil end
+    -- (and what was read from Ink Away: its ink may have changed too)
+    pcall(function() require("inkmarks").forget() end)
     if Core._persist then
         Core._persist.data = { version = Core.CACHE_VERSION, books = {} }
         pcall(Core._persist.flush, Core._persist)
@@ -1273,6 +1277,7 @@ function AllNotesViewer:showNotesForBook(book_path, book_title, raw_annotations,
     -- `tab` is handed to the list as its start tab (see NotesListWidget:init), which is the same
     -- thing the "start tab" setting says: choosing Bookmarks here is choosing it for next time too
     local list = NotesListWidget:new{ notes_list = notes_list, viewer = self, single_book = true, book_title = book_title,
+        book_path = book_path,
         focus_note = focus_note,
         start_tab = tab }
     UIManager:show(list)
@@ -1612,7 +1617,7 @@ function Core.Page.listIcons(list)
     local icons = { { icon = "export", file = Core.PLUGIN_ICONS("export"),
         label = _("Export"), cb = go(function() list:showExportPage() end) } }
     -- (only when Ink Away is there: its decks are what the cards go into)
-    if list.inkAway and list.inkAway() then
+    if InkTab.cards() then
         icons[#icons + 1] = { icon = "addcard", file = Core.PLUGIN_ICONS("addcard"),
             label = _("Make Ink Away cards"), cb = go(function() list:makeInkAwayCards() end) }
     end
@@ -2254,6 +2259,60 @@ function Core.States.confirmDelete(note, on_delete)
     end }:show()
 end
 
+-- A row of Ink Away's ink is erased by Ink Away itself (Source:delete, what its own
+-- browser's Delete does): the ink goes off the book's pages, not an annotation out of
+-- KOReader's sidecar -- so this asks its own question rather than confirmDelete's.
+-- `on_delete`: called once Delete is tapped, before the ink goes.
+function Core.States.confirmInkDelete(note, on_delete)
+    -- (Ink Away has to be there to erase its ink at all, and InkTab.available asks that
+    -- every time -- see readInk: it is no longer an answer kept from an earlier ask, so a
+    -- screen where Ink Away's modules had not been read yet no longer swallows the
+    -- question.)
+    if not (note and note.book_path and InkTab.available()) then return end
+    local where = {}
+    if note.chapter and note.chapter ~= "" then where[#where + 1] = note.chapter end
+    local page_no = note.page_label
+    if page_no == nil and tonumber(note.page) then page_no = tonumber(note.page) end
+    if page_no ~= nil and page_no ~= "" then where[#where + 1] = _("page") .. " " .. tostring(page_no) end
+    Core.States.Card:new{ modal = true, host = Core.hostArea(Core.currentList()), build = function(w, card)
+        local g = VerticalGroup:new{ align = "left" }
+        table.insert(g, Core.States.title(_("Delete this annotation?"), 17, w))
+        if #where > 0 then
+            table.insert(g, VerticalSpan:new{ width = Screen:scaleBySize(6) })
+            table.insert(g, Core.States.lines(table.concat(where, " · "), Font:getFace("cfont", 14), w, COLORS.ink, true, false))
+        end
+        table.insert(g, VerticalSpan:new{ width = Screen:scaleBySize(10) })
+        table.insert(g, Core.States.lines(_("The ink is erased from the book's pages. This can’t be undone."),
+            Font:getFace("cfont", 13), w, COLORS.muted, false, false))
+        table.insert(g, VerticalSpan:new{ width = Screen:scaleBySize(14) })
+        local gap = Screen:scaleBySize(10)
+        local bw = math.floor((w - gap) / 2)
+        table.insert(g, HorizontalGroup:new{
+            Core.Page.button(_("Cancel"), false, bw, function() card:onClose() end),
+            HorizontalSpan:new{ width = gap },
+            Core.Page.button(_("Delete"), true, w - gap - bw, function()
+                card:onClose()
+                if on_delete then on_delete() end
+                local viewer = Core.currentViewer and Core.currentViewer()
+                local gone = InkTab.delete(note)
+                if not gone then
+                    if viewer and viewer.saveFailed then viewer:saveFailed() end
+                    return
+                end
+                -- (the ink is gone: its rows go with it. InkTab.delete has dropped what it
+                -- read, so asking again reads the book's ink as it now is.)
+                if viewer and viewer.clearBookCache then viewer:clearBookCache(note.book_path) end
+                local list = Core.currentList and Core.currentList()
+                if list then
+                    list.ink_notes, list.ink_notes_sig = nil, nil
+                    if list.refresh then list:refresh() end
+                end
+            end),
+        })
+        return g
+    end }:show()
+end
+
 -- Core.Export done: a note at the bottom that closes itself; the list under it stays usable.
 -- path: the file, or the folder when there are several files; copied: put on the clipboard instead.
 function Core.States.exported(count, path, bookmarks, n_files, copied)
@@ -2319,7 +2378,7 @@ function Core.States.menu(list)
     table.insert(items, { icon = "export", file = pluginIcon("export"), label = _("Export"), chevron = true,
         value = string.format(_("%d shown"), #(list.filtered_notes or {})), cb = function() list:showExportPage() end })
     -- (only when Ink Away is there: its decks are what the cards go into)
-    if list.inkAway and list.inkAway() then
+    if InkTab.cards() then
         table.insert(items, { icon = "addcard", file = pluginIcon("addcard"),
             label = _("Make Ink Away cards"),
             value = string.format(_("%d shown"), #(list.filtered_notes or {})),

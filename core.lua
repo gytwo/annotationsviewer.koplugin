@@ -287,7 +287,8 @@ function Core.getStartTab() return Core.getSetting("start_tab", "all") end
 -- The tabs in the order they are offered, with the names the setting stores.
 Core.START_TABS = { { "toc", "Table of contents" }, { "all", "All" },
     { "underscore", "Underline" }, { "lighten", "Lighten" }, { "invert", "Invert" },
-    { "strikeout", "Strikeout" }, { "custom", "Custom" }, { "bookmarks", "Bookmarks" } }
+    { "strikeout", "Strikeout" }, { "custom", "Custom" }, { "bookmarks", "Bookmarks" },
+    { "ink", "Ink" } }
 
 -- The tab the list should open on, as a notes_presence value (nil for All). A tab that is not
 -- there for this list (no book open, nothing with that style ...) is skipped and the next one

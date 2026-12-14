@@ -2409,3 +2409,75 @@ msgstr "在要遮的每个词或短语两边加 [方括号]；每处是一个空
 #: noteslist.lua
 msgid "Picked only"
 msgstr "仅显示已选"
+
+#: sheet.lua
+msgid "Ink Away ink"
+msgstr "Ink Away 笔迹"
+
+#: inktab.lua / noteslist.lua
+msgid "Ink"
+msgstr "笔迹"
+
+#: inktab.lua / noteslist.lua
+msgid "Handwriting"
+msgstr "手写"
+
+#: inktab.lua / noteslist.lua
+msgid "Highlighter"
+msgstr "荧光笔"
+
+#: inktab.lua / noteslist.lua
+msgid "Post-it"
+msgstr "便利贴"
+
+#: inktab.lua / noteslist.lua
+msgid "Sticker"
+msgstr "贴纸"
+
+#: inktab.lua / noteslist.lua
+msgid "Picture"
+msgstr "图片"
+
+#: noteitem.lua
+msgid "handwriting, covered"
+msgstr "手绘（已遮盖）"
+
+#: sheet.lua
+msgid "Question card"
+msgstr "问题卡"
+
+#: sheet.lua
+msgid "Cover card"
+msgstr "遮盖卡"
+
+#: sheet.lua
+msgid "Go to the ink"
+msgstr "去往笔迹"
+
+#: sheet.lua
+msgid "The ink is erased from the book's pages. This can’t be undone."
+msgstr "笔迹将从书页上擦除，无法撤销。"
+
+#: sheet.lua
+msgid "The question goes on the card's front; the ink on the page is its answer."
+msgstr "问题写在卡片正面；书页上的笔迹是它的答案。"
+
+#: sheet.lua
+msgid "Make the card"
+msgstr "制作卡片"
+
+#: sheet.lua
+msgid "What does this ask?"
+msgstr "这张卡要问什么？"
+
+#: sheet.lua
+msgid "The Ink tab lists Ink Away's handwriting. It is not part of the bulk card making; cards are made one at a time here."
+msgstr "笔迹页签列出 Ink Away 的手绘笔迹。它不参与批量导出制卡，只能在此处单独制卡。"
+
+#: sheet.lua
+msgid "Decks"
+msgstr "卡组"
+
+#: inkmarks.lua
+msgid "Ink erased."
+msgstr "笔迹已擦除。"

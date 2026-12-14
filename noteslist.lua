@@ -48,6 +48,8 @@ local Core = require("core")
 local Util = require("avutil")
 local UI = require("avui")
 local NoteItemWidget = require("noteitem")
+-- (Ink Away's ink as rows: the Ink tab, see inkmarks.lua)
+local InkTab = require("inkmarks")
 local IconButton = require("ui/widget/iconbutton")
 local FontList = require("fontlist")
 local ReaderHighlight = require("apps/reader/modules/readerhighlight")
@@ -520,6 +522,35 @@ function NotesListWidget.booksChanged(af)
     if type(af) ~= "table" then return end
     af.chapters, af.chapters_exclude = nil, nil
 end
+-- Ink Away's ink for this list, as notes: every annotation it holds for the book in
+-- hand, or for all books when the list is not one book's. Cached, so the list can
+-- filter and count as often as it likes. The cache is kept only while the ink it was
+-- read from is the same: `signature` (the ink files' times) is asked on each visit, and
+-- when it differs -- an annotation erased or written in Ink Away while this list was
+-- open -- the rows are read again, so a row that is gone stops being listed.
+function NotesListWidget:inkNotes()
+    if not InkTab.available() then return {} end
+    local sig = InkTab.signature(self.open_book)
+    if self.ink_notes and sig ~= nil and self.ink_notes_sig == sig then return self.ink_notes end
+    local ok, list = pcall(function()
+        if self.single_book and self.book_path then
+            local title, authors = self.book_title, self.book_authors
+            if not title and self.notes_list and self.notes_list[1] then
+                title = self.notes_list[1].book_title
+                authors = self.notes_list[1].book_authors
+            end
+            return InkTab.notesOf(self.book_path, { title = title, authors = authors })
+        end
+        return InkTab.all(self.open_book)
+    end)
+    if not (ok and type(list) == "table") then
+        require("logger").warn("annotationsviewer: Ink Away's ink could not be read:", tostring(list))
+        list = {}
+    end
+    self.ink_notes, self.ink_notes_sig = list, sig
+    return list
+end
+
 function NotesListWidget:applyFilter()
     local function textMatches(raw, query, mode, case_sensitive)
         local text = case_sensitive and raw or NoteItemWidget.lower(raw)
@@ -543,10 +574,19 @@ function NotesListWidget:applyFilter()
     -- the lowered texts are kept between searches; a very large library starts afresh now and then
     if NoteItemWidget._lower_n > 100000 then NoteItemWidget._lower, NoteItemWidget._lower_n = {}, 0 end
     self.filtered_notes = {}
+    -- Ink Away's ink rides on the list as notes do, so the filters, sort and paging
+    -- need nothing of their own for it. Kept apart from `notes_list` (`ink_notes`),
+    -- since applyFilter runs on every tab, filter and sort change: taking them in
+    -- once more each time would pile them up. The loop below reads both, in order.
+    local ink_notes = self:inkNotes()
     -- counts: what each tab shows with the filters; totals: what it would show without them
-    local counts = { all = 0, underscore = 0, lighten = 0, invert = 0, strikeout = 0, bookmarks = 0, custom = 0 }
-    local totals = { all = 0, underscore = 0, lighten = 0, invert = 0, strikeout = 0, bookmarks = 0, custom = 0 }
-    for _, note in ipairs(self.notes_list) do
+    local counts = { all = 0, underscore = 0, lighten = 0, invert = 0, strikeout = 0, bookmarks = 0, custom = 0, ink = 0 }
+    local totals = { all = 0, underscore = 0, lighten = 0, invert = 0, strikeout = 0, bookmarks = 0, custom = 0, ink = 0 }
+    -- (the ink comes after KOReader's own, as a book's annotations do)
+    local all_notes = {}
+    for _i, n in ipairs(self.notes_list) do all_notes[#all_notes + 1] = n end
+    for _i, n in ipairs(ink_notes) do all_notes[#all_notes + 1] = n end
+    for _, note in ipairs(all_notes) do
         local match = true
         local is_bm = note.bookmark == true
         if self.active_filter then
@@ -622,21 +662,29 @@ function NotesListWidget:applyFilter()
         -- "Custom": the annotations that have picked words or a question of their own
         local has_cloze = not is_bm and (NoteItemWidget.clozePhrases(note) ~= nil
             or NoteItemWidget.noteQuestion(note) ~= nil)
+        -- Ink Away's ink is none of KOReader's styles: it has its own tab, and the All
+        -- tab leaves it out (as bookmarks are), so the list reads as it always has.
+        -- (`drawer` is the one this plugin gives its rows, see inkmarks.lua)
+        local is_ink = note.drawer == InkTab.DRAWER
         -- the style tab of a highlight: underscore / lighten / invert / strikeout
-        local style = is_bm and "bookmarks" or (note.drawer or "lighten")
+        local style = is_ink and "ink" or (is_bm and "bookmarks" or (note.drawer or "lighten"))
         if not totals[style] then style = "lighten" end -- a style KOReader no longer has draws as lighten
         totals[style] = totals[style] + 1
         if has_cloze then totals.custom = totals.custom + 1 end
-        if not is_bm then totals.all = totals.all + 1 end
+        if not is_bm and not is_ink then totals.all = totals.all + 1 end
         if match then
             counts[style] = counts[style] + 1
             if has_cloze then counts.custom = counts.custom + 1 end
-            if not is_bm then counts.all = counts.all + 1 end
+            if not is_bm and not is_ink then counts.all = counts.all + 1 end
             local presence = self.active_filter and self.active_filter.notes_presence
-            if presence == "bookmarks" then
+            if presence == "ink" then
+                match = is_ink
+            elseif presence == "bookmarks" then
                 match = is_bm
             elseif presence == "custom" then
                 match = has_cloze
+            elseif is_ink then
+                match = false -- its own tab, like a bookmark
             elseif is_bm then
                 match = false
             elseif presence == "toc" then
@@ -666,7 +714,7 @@ end
 function NotesListWidget:tabKey()
     local presence = self.active_filter and self.active_filter.notes_presence
     local totals = self.tab_totals
-    if presence == "bookmarks" or presence == "custom" or presence == "toc" then return presence end
+    if presence == "bookmarks" or presence == "custom" or presence == "toc" or presence == "ink" then return presence end
     if presence and totals and totals[presence] then return presence end
     return "all"
 end
@@ -1227,7 +1275,7 @@ function NotesListWidget:getFilterChips(full)
             -- what can be done with what is marked, as keys of their own
             chips[#chips + 1] = { kind = "key", icon = "export", file = Core.PLUGIN_ICONS("export"),
                 act = function() self:showExportPage(self:pickedNotes()) end }
-            if self.inkAway and self.inkAway() then
+            if InkTab.cards() then
                 chips[#chips + 1] = { kind = "key", icon = "addcard", file = Core.PLUGIN_ICONS("addcard"),
                     act = function() self:makeInkAwayCards(self:pickedNotes()) end }
             end
@@ -1551,6 +1599,11 @@ function NotesListWidget:buildHeader()
     end
     if (counts.bookmarks or 0) > 0 or presence == "bookmarks" then
         table.insert(tab_list, { key = "bookmarks", label = _("Bookmarks"), n = counts.bookmarks or 0 })
+    end
+    -- "Ink": Ink Away's own annotations, the ink on the books' pages rather than the
+    -- words KOReader marked. Only when Ink Away is installed and has any.
+    if InkTab.available() and ((counts.ink or 0) > 0 or presence == "ink") then
+        table.insert(tab_list, { key = "ink", label = _("Ink"), n = counts.ink or 0 })
     end
     -- "Contents": the book's table of contents. There is only one while a book is open (KOReader
     -- builds it from the document), so the tab is offered only then; it is not a filter, it takes
@@ -3041,7 +3094,7 @@ function NotesListWidget:exportFilterLabel()
     local af = self.active_filter or {}
     local parts = {}
     local tabs = { underscore = _("Underline"), lighten = _("Lighten"), invert = _("Invert"),
-        strikeout = _("Strikeout"), bookmarks = _("Bookmarks"), custom = _("Custom") }
+        strikeout = _("Strikeout"), bookmarks = _("Bookmarks"), custom = _("Custom"), ink = _("Ink") }
     if af.notes_presence and tabs[af.notes_presence] then table.insert(parts, tabs[af.notes_presence]) end
     local chips = self:getFilterChips(true)
     for k = 1, #chips do
@@ -3066,49 +3119,6 @@ function Core.Export.allBookmarks(notes)
     end
     return true
 end
--- Is Ink Away installed and on? Its files sit on the device even when the plugin is
--- off, so looking for its module alone would find them either way, and the list would
--- offer cards that cannot be made. KOReader's registry of loaded plugins says which
--- are on (found wherever they are installed); the folders are tried after it, for a
--- setup whose registry cannot be read.
-local function inkAwayEnabled()
-    local seen, listed = false, false
-    pcall(function()
-        local PluginLoader = require("pluginloader")
-        local groups = { PluginLoader.enabled_plugins }
-        for _, group in ipairs(groups) do
-            if type(group) == "table" then
-                listed = true
-                for _, p in ipairs(group) do
-                    local path = type(p) == "table" and p.path
-                    if type(path) == "string" and path:lower():find("ink%-away%.koplugin") then
-                        seen = true
-                        return
-                    end
-                end
-            end
-        end
-    end)
-    if seen then return true end
-    -- (the registry was there and the plugin was not in it: it is off)
-    if listed then return false end
-    -- (no registry to ask: a folder beside this one)
-    local dir = (debug.getinfo(1, "S").source or ""):match("^@(.*/)[^/]*$")
-    local f = dir and io.open(dir .. "../ink-away.koplugin/main.lua", "r")
-    if f then f:close(); return true end
-    return false
-end
-
--- Ink Away, when it is installed and on: the module that makes the cards. Without it
--- there is nothing to call and the list says nothing about cards.
-function NotesListWidget.inkAway()
-    if not inkAwayEnabled() then return nil end
-    local ok, FromNotes = pcall(require, "ink/cards/fromnotes")
-    if not (ok and type(FromNotes) == "table" and type(FromNotes.make) == "function"
-            and type(FromNotes.ask) == "function") then return nil end
-    return FromNotes
-end
-
 -- Writes the annotations currently in the list (with the active filter and sort order) to files
 -- with the Core.Export page's options.
 function NotesListWidget:exportList()
@@ -3145,24 +3155,31 @@ end
 function NotesListWidget:inkAwayEntries(notes)
     local out = {}
     for _i, note in ipairs(notes or self.filtered_notes or {}) do
-        if not note.bookmark then
+        -- A row of Ink Away's ink is not an annotation of KOReader's: it is not made into a
+        -- card here at all. Its cards are made from the ink itself, by the row's own two
+        -- buttons (Question card / Cover card, see inkmarks.lua), which write the ink as a
+        -- side of the card. A card made from the words of a row of ink would be a different
+        -- card from the same ink, and the row would then have both.
+        if not note.bookmark and not InkTab.isInk(note) then
             local phrases = NoteItemWidget.clozePhrases(note)
+            local passage = note.highlighted_text or ""
+            local note_text = note.user_note or ""
             out[#out + 1] = {
                 -- (`note` is the annotation's own note in what Ink Away is given; the
                 -- whole annotation goes under another name so the two do not clash)
                 annotation = note,
                 key = NoteItemWidget.clozeKeyFor(note) or tostring(note.highlighted_text or _i),
-                passage = note.highlighted_text or "",
+                passage = passage,
                 -- (what Ink Away reads: the note under the passage, the question written
                 -- for it, the words picked; and note_text, this list's own name for the
                 -- note, kept for what reads an entry here)
-                note = note.user_note or "",
-                note_text = note.user_note or "",
+                note = note_text,
+                note_text = note_text,
                 question = NoteItemWidget.noteQuestion(note) or "",
                 -- (words picked for a cover: the card hides them, on both sides)
                 phrases = phrases,
                 hide = phrases ~= nil,
-                decided = ((note.user_note or "") ~= "") or NoteItemWidget.noteQuestion(note) ~= nil
+                decided = note_text ~= "" or NoteItemWidget.noteQuestion(note) ~= nil
                     or phrases ~= nil,
                 label = note.book_title,
                 -- (where it is in the book, for the card to be tapped back to: the
@@ -3186,7 +3203,7 @@ end
 -- is Ink Away's to keep, not this list's.
 -- `notes`: the annotations to turn into cards (what the filters leave, unless given).
 function NotesListWidget:makeInkAwayCards(notes)
-    local FromNotes = NotesListWidget.inkAway()
+    local FromNotes = InkTab.cards()
     if not FromNotes then
         NotesListWidget.showDialog(InfoMessage:new{ text = _("Ink Away is not installed.") })
         return
@@ -3490,6 +3507,8 @@ function NotesListWidget:tabKeys()
     end
     if (counts.custom or 0) > 0 or presence == "custom" then table.insert(keys, "custom") end
     if (counts.bookmarks or 0) > 0 or presence == "bookmarks" then table.insert(keys, "bookmarks") end
+    -- (the Ink tab, in the same place the tab row puts it: after Bookmarks)
+    if InkTab.available() and ((counts.ink or 0) > 0 or presence == "ink") then table.insert(keys, "ink") end
     return keys
 end
 -- Step to the next (or previous) tab, wrapping around: the last one leads back to All.
@@ -3773,8 +3792,12 @@ end
 function NotesListWidget:setReviewMode(on)
     self.review_on = on and true or false
     NoteItemWidget.review_on = self.review_on
-    -- switching either way starts from nothing revealed: on again covers everything
+    -- switching either way starts from nothing revealed: on again covers everything.
+    -- The Ink tab's rows are not in `notes_list` (they are `ink_notes`, see inkNotes),
+    -- so they are cleared too: a row of ink left revealed would stay shown when review
+    -- mode came back on, and a tap on it would seem to do nothing.
     for _i, n in ipairs(self.notes_list or {}) do n._av_revealed = nil end
+    for _i, n in ipairs(self.ink_notes or {}) do n._av_revealed = nil end
     self:refresh()
     return self.review_on
 end
