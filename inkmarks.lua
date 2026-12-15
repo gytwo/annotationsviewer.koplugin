@@ -535,14 +535,24 @@ local function inkPart(note, why)
     if not away then if why then why[#why + 1] = "Ink Away is not there" end; return nil end
     if not (note and note._ink) then if why then why[#why + 1] = "this row has no ink" end; return nil end
     local e = note._ink
-    local ok_ops, ops = pcall(away.Preview.ops, e.src, e, 1, 0, 0)
+    -- The ink is kept in the page's own units for a paging book (a PDF: its page's
+    -- pixels, which can be much smaller than the screen's), on the screen's for a
+    -- reflowing one (e.pw, annbuild.lua annPageInfo): brought to the screen's here,
+    -- the size it was written at on the card -- the card's fit would otherwise cap
+    -- the growth at Make.MAX_GROW and leave the ink small, with white around it.
+    local k = 1
+    if type(e.pw) == "number" and e.pw > 0 then
+        k = Screen:getWidth() / e.pw
+    end
+    local ok_ops, ops = pcall(away.Preview.ops, e.src, e, k, 0, 0)
     if not ok_ops then if why then why[#why + 1] = "ops: " .. tostring(ops) end; return nil end
     if not (type(ops) == "table" and #ops > 0) then
         if why then why[#why + 1] = "its ink is no longer there" end
         return nil
     end
     local ok_copy, copy = pcall(function() return require("ink/cards/make").copyOps(ops) end)
-    return { ops = ok_copy and copy or ops, box = { x0 = 0, y0 = 0, x1 = e.w or 1, y1 = e.h or 1 } }
+    return { ops = ok_copy and copy or ops,
+        box = { x0 = 0, y0 = 0, x1 = (e.w or 1) * k, y1 = (e.h or 1) * k } }
 end
 
 -- Where a card made from this row came from: the book, at the ink's place in it.
