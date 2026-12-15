@@ -1494,13 +1494,20 @@ function NotesListWidget:buildHeader()
     -- 1. top bar
     local title
     local bar_h = self.topbar_height or TOPBAR_HEIGHT
+    -- The title has the width left by its own side: the edge and the menu button on the left,
+    -- the buttons on the right (each as wide as a header button, plus the edge) -- the rest.
+    -- A windowed list is narrower, and the title used to run under the buttons, cut mid-letter
+    -- (the buttons and the text drawn over each other).
+    local btn_w = HEADER_ICON_SIZE + HEADER_ICON_PAD * 2
+    local title_max_w = math.max(Screen:scaleBySize(48),
+        w - (side + btn_w + side) - (btn_w * 5 + side) - Screen:scaleBySize(8))
     if self.single_book then
         -- one book: its title, and the author underneath (no counts: the tabs show those)
         local first = self.notes_list and self.notes_list[1] or {}
         local book_title = self.book_title or first.book_title or _("Annotations")
         local authors = first.book_authors and Core.NoteWrapper:new(first):getDisplayAuthors()
         local sub = (authors and authors ~= "" and authors ~= "Unknown") and authors or nil
-        local max_w = math.floor(w * 0.55)
+        local max_w = math.min(math.floor(w * 0.55), title_max_w)
         local t = TextWidget:new{ text = book_title, face = getFaceOr(SERIF_FONT, 19, "cfont"), bold = true, max_width = max_w }
         local st = TextWidget:new{ text = sub or "", face = Font:getFace("cfont", 14), fgcolor = COLORS.muted, max_width = max_w }
         -- Text boxes include room for descenders and line gap; placing the second line from
@@ -1514,7 +1521,7 @@ function NotesListWidget:buildHeader()
     else
         title = TextWidget:new{
             text = _("Annotations"), face = getFaceOr(SERIF_FONT, 21, "cfont"), bold = true,
-            max_width = math.floor(w / 2),
+            max_width = math.min(math.floor(w / 2), title_max_w),
         }
     end
     local right = HorizontalGroup:new{ align = "center" }
