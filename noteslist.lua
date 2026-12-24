@@ -1829,6 +1829,9 @@ function NotesListWidget:updateTocPage()
     local visible = Core.visibleTocItems(raw, expanded)
 
     local body = VerticalGroup:new{ align = "left" }
+    -- The row of the chapter being read, in `body` (its title row, before the line under it).
+    -- Recorded as the rows go in, so the page it lands on is right whatever a row is made of.
+    local current_body_row
     local face = Font:getFace("cfont", 15 + getSettingsFontShift())
     local num_face = Font:getFace("cfont", 12 + getSettingsFontShift())
     local arrow_face = Font:getFace("cfont", 12 + getSettingsFontShift())
@@ -1881,6 +1884,7 @@ function NotesListWidget:updateTocPage()
         if pick_box then
             table.insert(row_head, CenterContainer:new{ dimen = Geom:new{ w = pick_w, h = h }, pick_box })
         end
+        if is_current and not current_body_row then current_body_row = #body + 1 end
         table.insert(body, HorizontalGroup:new{ align = "center",
             row_head,
             -- no arrow for an item without children: a HorizontalSpan keeps the place, where an
@@ -1899,27 +1903,15 @@ function NotesListWidget:updateTocPage()
 
     -- paged like the other plugin pages: a long table of contents gets its own pages, with the
     -- page bar below and the swipes the "Swipe to turn pages" setting allows.
-    -- When the tab is entered, the page holding the chapter being read is shown (focus_row).
-    local focus_row
-    if current then
-        for i, item in ipairs(visible) do
-            if item.index == current then focus_row = i + 1 break end -- +1: the fixed spacer
-        end
-    end
-    local body_widget = Core.Page.paged(self, inner_w, list_height, {
-        VerticalSpan:new{ width = 0 }, body,
-    }, { fixed = 1,
-        focus_row = focus_row,
-        -- only when the tab has just been entered, not on every redraw of it
-        focus_if = function() return not self._toc_focused end,
-        -- the page bar redraws this page; folding a row changes the pages, and updateTocPage
-        -- works them out again from scratch
-        on_page = function() self:updateTocPage() end })
-    self._toc_focused = true
-
+    -- When the tab is entered, the page holding the chapter being read is shown (focus_row):
+    -- the row recorded as the body was built, plus the fixed spacer before it.
+    local focus_row = current_body_row and (current_body_row + 1) or nil
     -- The rows and their paging, and the page control (a bar at the bottom, or the scrollbar strip
     -- on the right) as its own piece at the bottom - the same shape the annotations use, so the
     -- bar hugs the window's bottom edge instead of leaving the space below it empty.
+    -- (One call only: focus is worked out on the pages this call makes, and the pages are the
+    -- same ones the rows are shown from. A first call without the strip bar split the pages
+    -- another way, its page number was then taken for the second call's pages.)
     local body_widget, page_bar = Core.Page.paged(self, inner_w, list_height, {
         VerticalSpan:new{ width = 0 }, body,
     }, { fixed = 1,
