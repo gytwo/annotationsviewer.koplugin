@@ -1279,6 +1279,11 @@ function NotesListWidget:getFilterChips(full)
                 chips[#chips + 1] = { kind = "key", icon = "addcard", file = Core.PLUGIN_ICONS("addcard"),
                     act = function() self:makeInkAwayCards(self:pickedNotes()) end }
             end
+            local okfb, FBFenbi = pcall(require, "AnkiShuati/local/AnnotImport")
+            if okfb and type(FBFenbi) == "table" and type(FBFenbi.available) == "function" and FBFenbi.available() == true then
+                chips[#chips + 1] = { kind = "key", icon = "plus",
+                    act = function() self:exportToFenbi(self:pickedNotes()) end }
+            end
             if not af.only_picked then
                 -- a key too: "show me only these"
                 chips[#chips + 1] = { kind = "key", icon = "check", label = _("Picked only"),
@@ -3151,8 +3156,41 @@ end
 -- annotation already carries how its card is made; one without (a bare highlight)
 -- is the only kind that has to be asked about.
 -- `notes`: the annotations to take (what the filters leave, unless given).
+-- 取某条标注在当前打开书籍目录里的完整父子标题路径（如 编→章→节）；
+-- 书未打开或找不到 TOC 项时返回 nil，调用方退回 note.chapter。
+local function toc_path_for_note(note, toc_items, reader_ui)
+    if not (note and note.book_path and reader_ui and reader_ui.document and reader_ui.toc and type(toc_items) == "table") then
+        return nil
+    end
+    if not Core.samePath(note.book_path, reader_ui.document.file) then return nil end
+    local pos_key = type(note.pos0) == "string" and note.pos0 or nil
+    local ok, idx
+    if pos_key then
+        ok, idx = pcall(reader_ui.toc.getTocIndexByPage, reader_ui.toc, pos_key)
+    end
+    if not (ok and tonumber(idx)) and note.page ~= nil then
+        ok, idx = pcall(reader_ui.toc.getTocIndexByPage, reader_ui.toc, note.page)
+    end
+    idx = tonumber(idx)
+    if not (idx and toc_items[idx]) then return nil end
+    local path = {}
+    for i = 1, idx do
+        local item = toc_items[i]
+        local depth = tonumber(item and item.depth) or 1
+        if depth < 1 then depth = 1 end
+        while #path >= depth do table.remove(path) end
+        local title = tostring(item and item.title or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if title ~= "" then path[depth] = title end
+    end
+    local out = {}
+    for i = 1, #path do if path[i] ~= nil and path[i] ~= "" then out[#out + 1] = path[i] end end
+    if #out == 0 then return nil end
+    return out
+end
+
 function NotesListWidget:inkAwayEntries(notes)
     local out = {}
+    local toc_items, reader_ui = Core.getOpenBookToc()
     for _i, note in ipairs(notes or self.filtered_notes or {}) do
         -- A row of Ink Away's ink is not an annotation of KOReader's: it is not made into a
         -- card here at all. Its cards are made from the ink itself, by the row's own two
@@ -3168,6 +3206,7 @@ function NotesListWidget:inkAwayEntries(notes)
                 -- whole annotation goes under another name so the two do not clash)
                 annotation = note,
                 key = NoteItemWidget.clozeKeyFor(note) or tostring(note.highlighted_text or _i),
+                toc_path = toc_path_for_note(note, toc_items, reader_ui),
                 passage = passage,
                 -- (what Ink Away reads: the note under the passage, the question written
                 -- for it, the words picked; and note_text, this list's own name for the
@@ -3218,6 +3257,39 @@ function NotesListWidget:makeInkAwayCards(notes)
     if not ok then
         NotesListWidget.showDialog(InfoMessage:new{ text = _("Ink Away could not make the cards.") .. "\n" .. tostring(why) })
     end
+end
+
+-- 对接粉笔刷题（Fenbi）本地题库：把当前列表/勾选的标注按与 Ink Away 相同的条目
+-- （highlighted_text、user_note、自写问题、选词挖空）转换为粉笔题目并保存。
+function NotesListWidget:exportToFenbi(notes)
+    local ok_mod, AnnotImport = pcall(require, "AnkiShuati/local/AnnotImport")
+    if not ok_mod or not AnnotImport then
+        NotesListWidget.showDialog(InfoMessage:new{ text = "Anki刷题插件未安装或未启用。" })
+        return
+    end
+    local entries = self:inkAwayEntries(notes or self:currentNotes())
+    if #entries == 0 then
+        NotesListWidget.showDialog(InfoMessage:new{ text = "没有可导出的标注。" })
+        return
+    end
+    local title = "标注题库"
+    if self.single_book and self.book_title and self.book_title ~= "" then
+        title = "标注·" .. tostring(self.book_title)
+    end
+    local ok, res, err, stats = pcall(AnnotImport.export_entries, entries, title)
+    if not ok then
+        NotesListWidget.showDialog(InfoMessage:new{ text = "导出到 Anki刷题失败：" .. tostring(res) })
+        return
+    end
+    if not res then
+        NotesListWidget.showDialog(InfoMessage:new{ text = tostring(err or "没有可导出的题目") })
+        return
+    end
+    local msg = string.format("已导出到 Anki刷题\n新增 %d 题，更新 %d 题，题库共 %d 题\n%s", res.added or 0, res.updated or 0, res.total, res.name)
+    if stats and stats.skipped_bare and stats.skipped_bare > 0 then
+        msg = msg .. string.format("\n纯高亮（无问题/笔记/选词）已跳过 %d 条", stats.skipped_bare)
+    end
+    NotesListWidget.showDialog(InfoMessage:new{ text = msg })
 end
 
 -- the old name (kept for anything that still calls it)
@@ -3815,6 +3887,7 @@ function NotesListWidget:setPickMode(on)
     self.pick_on = on and true or false
     if not self.pick_on then
         self.picked = nil
+        self.pick_order = nil
         -- ("only what is picked" goes with them: with nothing picked it would leave the list bare)
         if self.active_filter then
             self.active_filter.only_picked = nil
@@ -3822,6 +3895,7 @@ function NotesListWidget:setPickMode(on)
         end
     else
         self.picked = self.picked or {}
+        self.pick_order = self.pick_order or {}
     end
     self:refresh()
     return self.pick_on
@@ -3833,7 +3907,19 @@ function NotesListWidget:togglePick(note)
     local key = self:pickKey(note)
     if not key then return end
     self.picked = self.picked or {}
-    self.picked[key] = (not self.picked[key]) or nil
+    self.pick_order = self.pick_order or {}
+    local on = not self.picked[key]
+    self.picked[key] = on or nil
+    -- 记住用户勾选的先后顺序（导出按勾选顺序排列题目）。
+    if on then
+        local exists = false
+        for _, k in ipairs(self.pick_order) do if k == key then exists = true; break end end
+        if not exists then self.pick_order[#self.pick_order + 1] = key end
+    else
+        for i, k in ipairs(self.pick_order) do
+            if k == key then table.remove(self.pick_order, i); break end
+        end
+    end
     self:refresh()
 end
 -- The chapter titles a heading stands for: itself, and every title listed under it in the open
@@ -3904,9 +3990,21 @@ function NotesListWidget:togglePickChapter(chapter)
     for _i, n in ipairs(inside) do
         if not self.picked[self:pickKey(n)] then all = false end
     end
+    self.pick_order = self.pick_order or {}
     for _i, n in ipairs(inside) do
         local key = self:pickKey(n)
-        if key then self.picked[key] = (not all) or nil end
+        if key then
+            self.picked[key] = (not all) or nil
+            if not all then
+                local exists = false
+                for _, k in ipairs(self.pick_order) do if k == key then exists = true; break end end
+                if not exists then self.pick_order[#self.pick_order + 1] = key end
+            else
+                for idx, k in ipairs(self.pick_order) do
+                    if k == key then table.remove(self.pick_order, idx); break end
+                end
+            end
+        end
     end
     self:refresh()
 end
@@ -3917,8 +4015,19 @@ end
 function NotesListWidget:pickedNotes()
     local out = {}
     if not self.picked then return out end
+    local seen = {}
+    -- 优先按用户勾选的先后顺序（pick_order）；兼容没有顺序记录的旧选区，剩余按列表顺序。
+    for _, key in ipairs(self.pick_order or {}) do
+        if self.picked[key] and not seen[key] then
+            for _i, n in ipairs(self.notes_list or {}) do
+                if self:pickKey(n) == key then out[#out + 1] = n; break end
+            end
+            seen[key] = true
+        end
+    end
     for _i, n in ipairs(self.notes_list or {}) do
-        if self.picked[self:pickKey(n)] then out[#out + 1] = n end
+        local key = self:pickKey(n)
+        if key and self.picked[key] and not seen[key] then out[#out + 1] = n end
     end
     return out
 end

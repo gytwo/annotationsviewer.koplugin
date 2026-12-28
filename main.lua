@@ -1621,6 +1621,11 @@ function Core.Page.listIcons(list)
         icons[#icons + 1] = { icon = "addcard", file = Core.PLUGIN_ICONS("addcard"),
             label = _("Make Ink Away cards"), cb = go(function() list:makeInkAwayCards() end) }
     end
+    local okfb, FBFenbi = pcall(require, "AnkiShuati/local/AnnotImport")
+    if okfb and type(FBFenbi) == "table" and type(FBFenbi.available) == "function" and FBFenbi.available() == true then
+        icons[#icons + 1] = { icon = "plus", label = "导出到 Anki刷题",
+            cb = go(function() list:exportToFenbi() end) }
+    end
     return icons
 end
 
@@ -2383,6 +2388,12 @@ function Core.States.menu(list)
             label = _("Make Ink Away cards"),
             value = string.format(_("%d shown"), #(list.filtered_notes or {})),
             cb = function() list:makeInkAwayCards() end })
+    end
+    local okfb, FBFenbi = pcall(require, "AnkiShuati/local/AnnotImport")
+    if okfb and type(FBFenbi) == "table" and type(FBFenbi.available) == "function" and FBFenbi.available() == true then
+        table.insert(items, { icon = "plus", label = "导出到 Anki刷题",
+            value = string.format(_("%d shown"), #(list.filtered_notes or {})),
+            cb = function() list:exportToFenbi() end })
     end
     table.insert(items, { icon = "cre.render.reload", label = _("Reload annotations"),
         cb = function() list.viewer:reloadAnnotations(list) end })
