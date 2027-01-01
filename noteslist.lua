@@ -1365,13 +1365,46 @@ end
 -- Builds the chips area for width w. Returns the widget (nil when no filters) and its height.
 function NotesListWidget:buildFilterChips(w)
     local chips = self:getFilterChips()
-    if #chips == 0 then return nil, 0 end
+    -- Pick mode: Select all is a checkbox at the start of the filter row, like the box before a
+    -- row or a heading: ticked when everything here is marked, a bar when only some is. It is
+    -- not a filter (the badge and "Nothing matches" count only those), so it is built here.
+    local pick_all, pick_any
+    if self.pick_on then
+        local targets = self:pickAllTargets()
+        if #targets > 0 then
+            pick_all, pick_any = self:allPickedHere(targets)
+        end
+    end
+    if #chips == 0 and pick_all == nil then return nil, 0 end
     local side = Screen:scaleBySize(24)
     local face = Font:getFace("cfont", 13)
     local small = Font:getFace("cfont", 12)
     local count_w = TextWidget:new{ text = string.format(_("%d of %d"), 9999, 9999), face = small }:getSize().w + Screen:scaleBySize(8)
     local avail = w - side * 2
     local items = {}
+    if pick_all ~= nil then
+        local box_side = Screen:scaleBySize(22)
+        local content
+        if pick_all then
+            content = CenterContainer:new{ dimen = Geom:new{ w = box_side, h = box_side },
+                Core.Page.TextMark:new{ icon = "check", size = Screen:scaleBySize(15) } }
+        elseif pick_any then
+            content = CenterContainer:new{ dimen = Geom:new{ w = box_side, h = box_side },
+                LineWidget:new{ dimen = Geom:new{ w = math.floor(box_side * 0.55), h = Screen:scaleBySize(3) },
+                    background = BlitBuffer.COLOR_WHITE } }
+        else
+            content = VerticalSpan:new{ width = box_side }
+        end
+        local filled = pick_all or pick_any
+        local check = RoundedBox:new{ width = box_side, radius = Screen:scaleBySize(5),
+            fill = filled and COLORS.ink or BlitBuffer.COLOR_WHITE, border = filled and 0 or Size.border.button,
+            border_color = COLORS.ink, pad_x = 0, pad_y = 0, content }
+        local kw = box_side + Screen:scaleBySize(8)
+        table.insert(items, { w = kw, widget = TapBox:new{
+            CenterContainer:new{ dimen = Geom:new{ w = kw, h = CHIP_HEIGHT }, check },
+            callback = function() self:togglePickAll() end,
+        } })
+    end
     for _i, c in ipairs(chips) do
         local content = HorizontalGroup:new{ align = "center" }
         if c.prefix then
@@ -3187,7 +3220,6 @@ local function toc_path_for_note(note, toc_items, reader_ui)
     if #out == 0 then return nil end
     return out
 end
-
 function NotesListWidget:inkAwayEntries(notes)
     local out = {}
     local toc_items, reader_ui = Core.getOpenBookToc()
@@ -3980,11 +4012,17 @@ end
 function NotesListWidget:togglePickChapter(chapter)
     if not chapter or chapter == "" then return end
     local titles = self:chapterTitles(chapter)
-    self.picked = self.picked or {}
     local inside = {}
     for _i, n in ipairs(self.filtered_notes or {}) do
         if NoteItemWidget.chapterMatches(n, titles) then inside[#inside + 1] = n end
     end
+    self:togglePickRows(inside)
+end
+
+-- Mark these rows, or unmark them when they are all marked already. Shared by a heading and by
+-- Select all, so picking a chapter and picking the whole tab go by the same rules.
+function NotesListWidget:togglePickRows(inside)
+    self.picked = self.picked or {}
     if #inside == 0 then return end
     local all = true
     for _i, n in ipairs(inside) do
@@ -4007,6 +4045,38 @@ function NotesListWidget:togglePickChapter(chapter)
         end
     end
     self:refresh()
+end
+
+-- The rows Select all marks: every filtered row of the open tab; on the Contents tab the rows
+-- its chapters cover -- all their titles passed to the same chapter test, folded or not.
+function NotesListWidget:pickAllTargets()
+    local titles
+    if self:tabKey() == "toc" then
+        titles = {}
+        for _i, item in ipairs(Core.getOpenBookToc() or {}) do
+            if item.title and item.title ~= "" then titles[item.title] = true end
+        end
+    end
+    local out = {}
+    for _i, n in ipairs(self.filtered_notes or {}) do
+        if not titles or NoteItemWidget.chapterMatches(n, titles) then out[#out + 1] = n end
+    end
+    return out
+end
+
+function NotesListWidget:allPickedHere(targets)
+    local notes = targets or self:pickAllTargets()
+    if #notes == 0 or not self.picked then return false, false end
+    local picked_n = 0
+    for _i, row in ipairs(notes) do
+        local key = self:pickKey(row)
+        if key and self.picked[key] then picked_n = picked_n + 1 end
+    end
+    return picked_n == #notes, picked_n > 0
+end
+
+function NotesListWidget:togglePickAll()
+    self:togglePickRows(self:pickAllTargets())
 end
 
 -- Everything marked, in the list's order. Not what the tab or the filters leave: a row can be
